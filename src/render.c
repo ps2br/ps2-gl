@@ -70,6 +70,19 @@ GSKit_SetScissor (PS2GL_Renderer *self, GLint x, GLint y, GLsizei width,
         GS_SETREG_SCISSOR (x, y, x + width - 1, y + height - 1));
 }
 
+static void
+GSKit_ResetScissor (PS2GL_Renderer *self)
+{
+    gsKit_set_scissor (self->Platform->Gs, GS_SCISSOR_RESET);
+}
+
+static void
+GSKit_SetDepthMask (PS2GL_Renderer *self, GLboolean flag)
+{
+    self->Platform->Gs->ZBuffering
+        = (flag == GL_TRUE) ? GS_SETTING_ON : GS_SETTING_OFF;
+}
+
 typedef enum gskit_ztest_mode_t
 {
     GSKIT_ZNEVER,
@@ -102,16 +115,10 @@ GSKit_SetDepthFunc (PS2GL_Renderer *self, GLenum func)
 }
 
 static void
-GSKit_ResetScissor (PS2GL_Renderer *self)
+GSKit_EnableDepthTest (PS2GL_Renderer *self, GLboolean enabled)
 {
-    gsKit_set_scissor (self->Platform->Gs, GS_SCISSOR_RESET);
-}
-
-static void
-GSKit_SetDepthMask (PS2GL_Renderer *self, GLboolean flag)
-{
-    self->Platform->Gs->ZBuffering
-        = (flag == GL_TRUE) ? GS_SETTING_ON : GS_SETTING_OFF;
+    gsKit_set_test (self->Platform->Gs,
+                    (enabled == GL_TRUE) ? GS_ZTEST_ON : GS_ZTEST_OFF);
 }
 
 static void
@@ -302,6 +309,7 @@ PS2GL_InitGSKitRenderer (void)
     self->ResetScissor = GSKit_ResetScissor;
     self->SetDepthMask = GSKit_SetDepthMask;
     self->SetDepthFunc = GSKit_SetDepthFunc;
+    self->EnableDepthTest = GSKit_EnableDepthTest;
     self->DeInit = GSKit_DeInit;
 
     self->CreateImplTexture = GSKit_CreateImplTexture;

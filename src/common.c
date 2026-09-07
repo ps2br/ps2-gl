@@ -41,7 +41,6 @@ glEnable (GLenum cap)
     case GL_BLEND:
     case GL_COLOR_LOGIC_OP:
     case GL_CULL_FACE:
-    case GL_DEPTH_TEST:
     case GL_DITHER:
     case GL_LINE_SMOOTH:
     case GL_POLYGON_OFFSET_FILL:
@@ -57,6 +56,9 @@ glEnable (GLenum cap)
     case GL_SCISSOR_TEST:
         gl.Caps.Scissor = 1;
         break;
+    case GL_DEPTH_TEST:
+        gl.Caps.DepthTest = 1;
+        break;
     }
 }
 
@@ -69,7 +71,6 @@ glDisable (GLenum cap)
     case GL_BLEND:
     case GL_COLOR_LOGIC_OP:
     case GL_CULL_FACE:
-    case GL_DEPTH_TEST:
     case GL_DITHER:
     case GL_LINE_SMOOTH:
     case GL_POLYGON_OFFSET_FILL:
@@ -84,6 +85,9 @@ glDisable (GLenum cap)
         break;
     case GL_SCISSOR_TEST:
         gl.Caps.Scissor = 0;
+        break;
+    case GL_DEPTH_TEST:
+        gl.Caps.DepthTest = 0;
         break;
     }
 }
@@ -263,7 +267,7 @@ glScissor (GLint x, GLint y, GLsizei width, GLsizei height)
 void
 glDepthMask (GLboolean flag)
 {
-    gl.Caps.DepthBufferEnable = flag;
+    gl.Caps.DepthBufferWriteEnable = flag;
 }
 
 void

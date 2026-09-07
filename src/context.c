@@ -46,6 +46,18 @@ PS2GL_Init (PS2GL_Renderer *r)
     PS2GL_MatrixIdentity (gl.Matrix.ModelView);
     PS2GL_MatrixIdentity (gl.Matrix.Projection);
 
+    /** TODO: implement all the OpenGL Capabilities */
+    gl.Caps.Texture2D = 0;
+    gl.Caps.Scissor = 0;
+    gl.Caps.DepthBufferWriteEnable = 1;
+    gl.Caps.DepthTest = 0;
+
+    gl.Hints.LineSmooth = GL_DONT_CARE;
+    gl.Hints.PolygonSmooth = GL_DONT_CARE;
+    gl.Hints.PointSmooth = GL_DONT_CARE;
+    gl.Hints.PerpectiveCorrection = GL_DONT_CARE;
+    gl.Hints.Fog = GL_DONT_CARE;
+
     gl.Draw.CurrentColor[0] = 0.f;
     gl.Draw.CurrentColor[1] = 0.f;
     gl.Draw.CurrentColor[2] = 0.f;
@@ -55,7 +67,7 @@ PS2GL_Init (PS2GL_Renderer *r)
     gl.Draw.CurrentNormal[1] = 0.f;
     gl.Draw.CurrentNormal[2] = 1.f;
 
-    gl.Draw.CurrentDepthFunc = GL_EQUAL;
+    gl.Draw.CurrentDepthFunc = GL_ALWAYS;
 
     gl.Draw.LineWidth = 1.f;
     gl.Draw.PointSize = 1.f;
@@ -68,15 +80,6 @@ PS2GL_Init (PS2GL_Renderer *r)
 
     gl.Tex.CurrentTexCoords[0] = 0.f;
     gl.Tex.CurrentTexCoords[1] = 0.f;
-
-    /** TODO: implement all the OpenGL Capabilities */
-    gl.Caps.Texture2D = 0;
-
-    gl.Hints.LineSmooth = GL_DONT_CARE;
-    gl.Hints.PolygonSmooth = GL_DONT_CARE;
-    gl.Hints.PointSmooth = GL_DONT_CARE;
-    gl.Hints.PerpectiveCorrection = GL_DONT_CARE;
-    gl.Hints.Fog = GL_DONT_CARE;
 }
 
 void
