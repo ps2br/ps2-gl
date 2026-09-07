@@ -55,6 +55,8 @@ PS2GL_Init (PS2GL_Renderer *r)
     gl.Draw.CurrentNormal[1] = 0.f;
     gl.Draw.CurrentNormal[2] = 1.f;
 
+    gl.Draw.CurrentDepthFunc = GL_EQUAL;
+
     gl.Draw.LineWidth = 1.f;
     gl.Draw.PointSize = 1.f;
     gl.Draw.Polygon.FrontMode = GL_FILL;

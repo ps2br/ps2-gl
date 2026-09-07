@@ -51,7 +51,7 @@
     - [X] glColorPointer
     - [X] glVertexPointer
 
-    - [ ] glDepthFunc
+    - [C] glDepthFunc
     - [X] glDepthMask
     - [ ] glBlendFunc
     - [ ] glCullFace

@@ -48,6 +48,7 @@ typedef struct ps2_draw_context_t
 
     GLenum CurrentMode;
     GLenum CurrentShadeModel;
+    GLenum CurrentDepthFunc;
 
     GLfloat LineWidth;
     GLfloat PointSize;

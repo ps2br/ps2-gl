@@ -98,6 +98,7 @@ glEnd (void)
         gl.Renderer->ResetScissor (gl.Renderer);
 
     gl.Renderer->SetDepthMask (gl.Renderer, gl.Caps.DepthBufferEnable);
+    gl.Renderer->SetDepthFunc (gl.Renderer, gl.Draw.CurrentDepthFunc);
 
     for (int i = 0; i < gl.Draw.VertexCount; i += 3)
     {

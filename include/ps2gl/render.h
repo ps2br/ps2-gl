@@ -59,8 +59,10 @@ struct ps2gl_renderer_t
     void (*SwapBuffers) (PS2GL_Renderer *);
     void (*SetScissor) (PS2GL_Renderer *, GLint x, GLint y, GLsizei width,
                         GLsizei height);
-    void (*SetDepthMask) (PS2GL_Renderer *, GLboolean flag);
     void (*ResetScissor) (PS2GL_Renderer *);
+    void (*SetDepthMask) (PS2GL_Renderer *, GLboolean flag);
+    void (*SetDepthFunc) (PS2GL_Renderer *, GLenum func);
+
     void (*DeInit) (PS2GL_Renderer *);
 
     /** Allocates the ImplTexture and fills Implementation-Specic data */

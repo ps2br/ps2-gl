@@ -277,3 +277,23 @@ glShadeModel (GLenum mode)
 
     gl.Draw.CurrentShadeModel = mode;
 }
+
+void
+glDepthFunc (GLenum func)
+{
+    switch (func)
+    {
+    case GL_NEVER:
+    case GL_LESS:
+    case GL_EQUAL:
+    case GL_LEQUAL:
+    case GL_GREATER:
+    case GL_NOTEQUAL:
+    case GL_GEQUAL:
+    case GL_ALWAYS:
+        gl.Draw.CurrentDepthFunc = func;
+        break;
+    default:
+        gl.CurrentError = GL_INVALID_ENUM;
+    }
+}
