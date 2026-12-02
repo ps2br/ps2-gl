@@ -12,6 +12,12 @@
   `GL_TRIANGLE_FAN`, `GL_QUADS`, `GL_QUAD_STRIP`, `GL_POLYGON`, `GL_LINES` and `GL_LINE_STRIP`.
   `GL_POINTS` is not implemented yet.
 
+# Clipping
+  Primitives are clipped in clip space (Sutherland-Hodgman) against the near and
+  far planes and a guard band 4x the viewport size, so geometry crossing the camera
+  is cut instead of dropped and big triangles stay inside the coordinate range of the
+  GS. Everything inside the guard band is clipped per pixel by the GS scissor.
+
 # Building
   ```sh
   ./playstation.sh                                   # library, installs into $PS2SDK/ports
@@ -26,7 +32,6 @@
   ```
 
 # Known limitations
-  - Triangles crossing the near plane are dropped (no clipping yet).
   - Texture VRAM is not released by `glDeleteTextures`.
   - The library is installed as `libps2gl.a`, the same name used by
     [ps2dev/ps2gl](https://github.com/ps2dev/ps2gl), which ships with ps2sdk-ports.
@@ -83,6 +88,7 @@
     - [X] glFrontFace
     - [ ] glColorMask (stub)
     - [X] glScissor
+    - [X] glAlphaFunc (GL_ALPHA_TEST, done by the GS)
     - [X] glGetString
     - [X] glHint
     - [X] glShadeModel

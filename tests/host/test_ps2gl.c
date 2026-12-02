@@ -7,6 +7,8 @@ struct ps2gl_impl_texture_t { int w,h; void *mem; };
 static int ntri, nline, ntex; static PS2GL_Vertex last[3]; static GLboolean blend;
 static GLsizei W(PS2GL_Renderer*r){return 640;} static GLsizei H(PS2GL_Renderer*r){return 448;}
 static void nop(){}
+static GLboolean atest; static GLenum afunc; static GLclampf aref;
+static void SetAlphaTest(PS2GL_Renderer*r,GLboolean e,GLenum f,GLclampf v){atest=e;afunc=f;aref=v;}
 static void SetBlend(PS2GL_Renderer*r,GLboolean e,GLenum s,GLenum d){blend=e;}
 static void Line(PS2GL_Renderer*r,GLenum m,PS2GL_Vertex*a,PS2GL_Vertex*b){nline++;}
 static void Tri(PS2GL_Renderer*r,GLenum m,PS2GL_Vertex*a,PS2GL_Vertex*b,PS2GL_Vertex*c){ntri++;last[0]=*a;last[1]=*b;last[2]=*c;}
@@ -18,7 +20,7 @@ static void FT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){}
 static void SF(PS2GL_ImplTexture*t,PS2GL_TextureFilter f){}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
- PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;
+ PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;
  PS2GL_Init(&r);
  glViewport(0,0,640,448);
  glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1);
@@ -62,6 +64,24 @@ int main(){ int fails=0;
  glBegin(GL_TRIANGLES); glVertex3f(0,0,5); glVertex3f(1,0,5); glVertex3f(0,1,5); glEnd(); CHECK(ntri==0);
  glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,1,-5); glEnd(); CHECK(ntri==1);
  CHECK(last[0].Coords[2]>0 && last[0].Coords[2]<1);
+ /* near plane clipping: one vertex behind the near plane => quad => 2 triangles */
+ ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,0,5); glEnd(); CHECK(ntri==2);
+ for(int k=0;k<3;k++) CHECK(last[k].Coords[2]>=-1e-4 && last[k].Coords[2]<=1+1e-4);
+ /* two vertices behind => 1 triangle */
+ ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,5); glVertex3f(0,1,5); glEnd(); CHECK(ntri==1);
+ /* huge triangle is kept inside the guard band */
+ ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1000,-1000,-2); glVertex3f(1000,-1000,-2); glVertex3f(0,1000,-2); glEnd(); CHECK(ntri>=1);
+ for(int k=0;k<3;k++) CHECK(fabsf(last[k].Coords[0])<2048 && fabsf(last[k].Coords[1])<2048);
+ /* lines crossing the near plane are clipped, not dropped */
+ nline=0; glBegin(GL_LINES); glVertex3f(0,0,-5); glVertex3f(0,0,5); glEnd(); CHECK(nline==1);
+ nline=0; glBegin(GL_LINES); glVertex3f(0,0,5); glVertex3f(1,0,5); glEnd(); CHECK(nline==0);
+ /* farther than the far plane */
+ ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-500); glVertex3f(1,-1,-500); glVertex3f(0,1,-500); glEnd(); CHECK(ntri==0);
+ /* alpha test */
+ CHECK(!glIsEnabled(GL_ALPHA_TEST)); glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER,0.5f); CHECK(glIsEnabled(GL_ALPHA_TEST));
+ glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,1,-5); glEnd();
+ CHECK(atest && afunc==GL_GREATER && fabsf(aref-0.5f)<1e-6);
+ glAlphaFunc(0x1234,0.f); CHECK(glGetError()==GL_INVALID_ENUM); glDisable(GL_ALPHA_TEST);
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);
  printf(fails?"%d failures\n":"ALL OK\n",fails); return fails;

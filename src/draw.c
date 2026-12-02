@@ -36,14 +36,57 @@ glBegin (GLenum mode)
     gl.Draw.CurrentMode = mode;
 }
 
-/** Window space vertex + clip information */
+/** Vertex attributes + clip space position */
 typedef struct ps2gl_xvertex_t
 {
-    PS2GL_Vertex V;
-    GLboolean Clipped; /** behind the eye (w <= 0), can't be projected */
+    PS2GL_Vertex V; /** attributes, Coords are replaced by window coords */
+    vec4 Clip;      /** clip space position */
+    unsigned Out;   /** bitmask of the clip planes the vertex is outside of */
 } PS2GL_XVertex;
 
 static PS2GL_XVertex xverts[PS2GL_DRAW_MAX_VERTICES];
+
+/**
+ * Clipping is done against the near and far planes and a guard band
+ * around the viewport. The guard band keeps the window coordinates inside
+ * the range the GS can represent (12.4 fixed point around the 2048 offset)
+ * while letting the GS scissor do the cheap per-pixel clipping.
+ */
+#define PS2GL_GUARD_BAND 4.f
+#define PS2GL_CLIP_PLANES 6
+/** a convex polygon clipped against 6 planes gets at most 3 + 6 vertices */
+#define PS2GL_CLIP_MAX_VERTICES (3 + PS2GL_CLIP_PLANES)
+
+/** Signed distance to a clip plane, negative means outside */
+static float
+PS2GL_PlaneDistance (const vec4 c, int plane)
+{
+    switch (plane)
+    {
+    case 0: /** near */
+        return c[2] + c[3];
+    case 1: /** far */
+        return c[3] - c[2];
+    case 2: /** left */
+        return c[0] + PS2GL_GUARD_BAND * c[3];
+    case 3: /** right */
+        return PS2GL_GUARD_BAND * c[3] - c[0];
+    case 4: /** bottom */
+        return c[1] + PS2GL_GUARD_BAND * c[3];
+    default: /** top */
+        return PS2GL_GUARD_BAND * c[3] - c[1];
+    }
+}
+
+static unsigned
+PS2GL_OutCode (const vec4 c)
+{
+    unsigned out = 0;
+    for (int p = 0; p < PS2GL_CLIP_PLANES; p++)
+        if (PS2GL_PlaneDistance (c, p) < 0.f)
+            out |= 1u << p;
+    return out;
+}
 
 static void
 PS2GL_ApplyLighting (PS2GL_Vertex *v)
@@ -60,46 +103,97 @@ PS2GL_ApplyLighting (PS2GL_Vertex *v)
     v->Color[2] *= dot;
 }
 
-/** Object space => clip space => NDC => window space */
+/** Clip space => NDC => window space, only valid when w > 0 */
 static void
-PS2GL_TransformToWindow (mat4x4 mvp, const PS2GL_Vertex *in,
-                         PS2GL_XVertex *out)
+PS2GL_ProjectToWindow (PS2GL_XVertex *v)
 {
-    vec4 obj = { in->Coords[0], in->Coords[1], in->Coords[2], 1.f };
-    vec4 clip;
-
-    mat4x4_mul_vec4 (clip, mvp, obj);
-
-    out->V = *in;
-    out->Clipped = clip[3] <= 0.f;
-    if (out->Clipped)
-        return;
-
-    float invw = 1.f / clip[3];
-    float nx = clip[0] * invw;
-    float ny = clip[1] * invw;
-    float nz = clip[2] * invw;
+    float invw = 1.f / v->Clip[3];
+    float nx = v->Clip[0] * invw;
+    float ny = v->Clip[1] * invw;
+    float nz = v->Clip[2] * invw;
 
     /** OpenGL viewport origin is bottom-left, the GS is top-left */
-    out->V.Coords[0] = gl.ViewportX + (nx + 1.f) * 0.5f * gl.ViewportWidth;
-    out->V.Coords[1]
+    v->V.Coords[0] = gl.ViewportX + (nx + 1.f) * 0.5f * gl.ViewportWidth;
+    v->V.Coords[1]
         = (gl.Renderer->GetHeight (gl.Renderer) - gl.ViewportY
            - gl.ViewportHeight)
           + (1.f - ny) * 0.5f * gl.ViewportHeight;
-    out->V.Coords[2] = (nz + 1.f) * 0.5f;
-
-    if (gl.Caps.Lighting)
-        PS2GL_ApplyLighting (&out->V);
+    v->V.Coords[2] = (nz + 1.f) * 0.5f;
 }
 
+/** Object space => clip space (+ window space when nothing is clipped) */
 static void
-PS2GL_DrawTriangle (PS2GL_XVertex *xa, PS2GL_XVertex *xb, PS2GL_XVertex *xc)
+PS2GL_ToClipSpace (mat4x4 mvp, const PS2GL_Vertex *in, PS2GL_XVertex *out)
 {
-    /** TODO: proper near plane clipping, for now the triangle is dropped */
-    if (xa->Clipped || xb->Clipped || xc->Clipped)
-        return;
+    vec4 obj = { in->Coords[0], in->Coords[1], in->Coords[2], 1.f };
 
-    PS2GL_Vertex a = xa->V, b = xb->V, c = xc->V;
+    mat4x4_mul_vec4 (out->Clip, mvp, obj);
+
+    out->V = *in;
+    if (gl.Caps.Lighting)
+        PS2GL_ApplyLighting (&out->V);
+
+    out->Out = PS2GL_OutCode (out->Clip);
+    if (!out->Out)
+        PS2GL_ProjectToWindow (out);
+}
+
+/** out = a + (b - a) * t, for the clip position and every attribute */
+static void
+PS2GL_LerpVertex (PS2GL_XVertex *out, const PS2GL_XVertex *a,
+                  const PS2GL_XVertex *b, float t)
+{
+    for (int i = 0; i < 4; i++)
+        out->Clip[i] = a->Clip[i] + (b->Clip[i] - a->Clip[i]) * t;
+    for (int i = 0; i < 4; i++)
+        out->V.Color[i] = a->V.Color[i] + (b->V.Color[i] - a->V.Color[i]) * t;
+    for (int i = 0; i < 2; i++)
+        out->V.TexCoords[i]
+            = a->V.TexCoords[i] + (b->V.TexCoords[i] - a->V.TexCoords[i]) * t;
+    for (int i = 0; i < 3; i++)
+        out->V.Normal[i]
+            = a->V.Normal[i] + (b->V.Normal[i] - a->V.Normal[i]) * t;
+}
+
+/** Sutherland-Hodgman, returns the number of vertices of the clipped
+ *  polygon (0 when it is completely outside) */
+static int
+PS2GL_ClipPolygon (PS2GL_XVertex *poly, int n, unsigned planes)
+{
+    PS2GL_XVertex tmp[PS2GL_CLIP_MAX_VERTICES];
+
+    for (int p = 0; p < PS2GL_CLIP_PLANES && n > 0; p++)
+    {
+        if (!(planes & (1u << p)))
+            continue;
+
+        int m = 0;
+        for (int i = 0; i < n; i++)
+        {
+            PS2GL_XVertex *a = &poly[i];
+            PS2GL_XVertex *b = &poly[(i + 1) % n];
+            float da = PS2GL_PlaneDistance (a->Clip, p);
+            float db = PS2GL_PlaneDistance (b->Clip, p);
+
+            if (da >= 0.f)
+                tmp[m++] = *a;
+            if ((da >= 0.f) != (db >= 0.f))
+                PS2GL_LerpVertex (&tmp[m++], a, b, da / (da - db));
+        }
+
+        for (int i = 0; i < m; i++)
+            poly[i] = tmp[i];
+        n = m;
+    }
+
+    return n;
+}
+
+/** Culling + rasterization of a triangle already in window space */
+static void
+PS2GL_RasterTriangle (PS2GL_Vertex *pa, PS2GL_Vertex *pb, PS2GL_Vertex *pc)
+{
+    PS2GL_Vertex a = *pa, b = *pb, c = *pc;
 
     /** Signed area in window space (Y grows downwards) */
     float area = (b.Coords[0] - a.Coords[0]) * (c.Coords[1] - a.Coords[1])
@@ -151,13 +245,73 @@ PS2GL_DrawTriangle (PS2GL_XVertex *xa, PS2GL_XVertex *xb, PS2GL_XVertex *xc)
 }
 
 static void
-PS2GL_DrawLine (PS2GL_XVertex *a, PS2GL_XVertex *b)
+PS2GL_DrawTriangle (PS2GL_XVertex *xa, PS2GL_XVertex *xb, PS2GL_XVertex *xc)
 {
-    if (a->Clipped || b->Clipped)
+    /** fast paths: fully inside, or fully outside of the same plane */
+    if (!(xa->Out | xb->Out | xc->Out))
+    {
+        PS2GL_RasterTriangle (&xa->V, &xb->V, &xc->V);
+        return;
+    }
+    if (xa->Out & xb->Out & xc->Out)
         return;
 
-    gl.Renderer->DrawLine (gl.Renderer, gl.Draw.CurrentShadeModel, &a->V,
-                           &b->V);
+    PS2GL_XVertex poly[PS2GL_CLIP_MAX_VERTICES] = { *xa, *xb, *xc };
+    int n = PS2GL_ClipPolygon (poly, 3, xa->Out | xb->Out | xc->Out);
+
+    for (int i = 0; i < n; i++)
+        PS2GL_ProjectToWindow (&poly[i]);
+
+    /** OpenGL flat shading uses the color of the last vertex */
+    if (gl.Draw.CurrentShadeModel == GL_FLAT)
+        for (int i = 0; i < n; i++)
+            for (int k = 0; k < 4; k++)
+                poly[i].V.Color[k] = xc->V.Color[k];
+
+    for (int i = 1; i + 1 < n; i++)
+        PS2GL_RasterTriangle (&poly[0].V, &poly[i].V, &poly[i + 1].V);
+}
+
+static void
+PS2GL_DrawLine (PS2GL_XVertex *xa, PS2GL_XVertex *xb)
+{
+    if (xa->Out & xb->Out)
+        return;
+
+    PS2GL_XVertex a = *xa, b = *xb;
+
+    if (xa->Out | xb->Out)
+    {
+        /** parametric clipping of the segment against each plane */
+        float t0 = 0.f, t1 = 1.f;
+        unsigned planes = xa->Out | xb->Out;
+
+        for (int p = 0; p < PS2GL_CLIP_PLANES; p++)
+        {
+            if (!(planes & (1u << p)))
+                continue;
+
+            float da = PS2GL_PlaneDistance (xa->Clip, p);
+            float db = PS2GL_PlaneDistance (xb->Clip, p);
+            float t = da / (da - db);
+
+            if (da < 0.f)
+                t0 = t > t0 ? t : t0;
+            else
+                t1 = t < t1 ? t : t1;
+        }
+
+        if (t0 >= t1)
+            return;
+
+        PS2GL_LerpVertex (&a, xa, xb, t0);
+        PS2GL_LerpVertex (&b, xa, xb, t1);
+        PS2GL_ProjectToWindow (&a);
+        PS2GL_ProjectToWindow (&b);
+    }
+
+    gl.Renderer->DrawLine (gl.Renderer, gl.Draw.CurrentShadeModel, &a.V,
+                           &b.V);
 }
 
 static void
@@ -180,6 +334,8 @@ PS2GL_ApplyRenderState (void)
     gl.Renderer->EnableDepthTest (gl.Renderer, gl.Caps.DepthTest);
     gl.Renderer->SetBlend (gl.Renderer, gl.Caps.Blend, gl.Draw.BlendSrc,
                            gl.Draw.BlendDst);
+    gl.Renderer->SetAlphaTest (gl.Renderer, gl.Caps.AlphaTest,
+                               gl.Draw.AlphaFunc, gl.Draw.AlphaRef);
 }
 
 void
@@ -198,7 +354,7 @@ glEnd (void)
     mat4x4_mul (mvp, gl.Matrix.Projection, gl.Matrix.ModelView);
 
     for (int i = 0; i < n; i++)
-        PS2GL_TransformToWindow (mvp, &gl.Draw.Vertices[i], &xverts[i]);
+        PS2GL_ToClipSpace (mvp, &gl.Draw.Vertices[i], &xverts[i]);
 
     switch (gl.Draw.CurrentMode)
     {
