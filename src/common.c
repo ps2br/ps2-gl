@@ -32,62 +32,116 @@ glNormal3f (GLfloat nx, GLfloat ny, GLfloat nz)
     gl.Draw.CurrentNormal[2] = nz;
 }
 
-/** TODO: implement all the OpenGL Capabilities */
-void
-glEnable (GLenum cap)
+/** Stores an OpenGL capability, unknown ones set GL_INVALID_ENUM */
+static void
+PS2GL_SetCapability (GLenum cap, GLboolean value)
 {
     switch (cap)
     {
+    case GL_TEXTURE_2D:
+        gl.Caps.Texture2D = value;
+        break;
+    case GL_SCISSOR_TEST:
+        gl.Caps.Scissor = value;
+        break;
+    case GL_DEPTH_TEST:
+        gl.Caps.DepthTest = value;
+        break;
     case GL_BLEND:
-    case GL_COLOR_LOGIC_OP:
+        gl.Caps.Blend = value;
+        break;
     case GL_CULL_FACE:
+        gl.Caps.CullFace = value;
+        break;
+    case GL_LIGHTING:
+        gl.Caps.Lighting = value;
+        break;
+
+    /** Accepted but without effect on the GS */
     case GL_DITHER:
+    case GL_NORMALIZE:
+    case GL_LIGHT0:
+    case GL_COLOR_MATERIAL:
+    case GL_ALPHA_TEST:
+    case GL_FOG:
     case GL_LINE_SMOOTH:
+    case GL_POLYGON_SMOOTH:
+    case GL_POINT_SMOOTH:
     case GL_POLYGON_OFFSET_FILL:
     case GL_POLYGON_OFFSET_LINE:
     case GL_POLYGON_OFFSET_POINT:
-    case GL_POLYGON_SMOOTH:
+    case GL_COLOR_LOGIC_OP:
     case GL_STENCIL_TEST:
-        scr_printf ("PS2GL: Capability %d not implemented.\n", cap);
+#ifdef GL_RESCALE_NORMAL
+    case GL_RESCALE_NORMAL:
+#endif
         break;
-    case GL_TEXTURE_2D:
-        gl.Caps.Texture2D = 1;
-        break;
-    case GL_SCISSOR_TEST:
-        gl.Caps.Scissor = 1;
-        break;
-    case GL_DEPTH_TEST:
-        gl.Caps.DepthTest = 1;
+
+    default:
+        gl.CurrentError = GL_INVALID_ENUM;
         break;
     }
 }
 
 /** TODO: implement all the OpenGL Capabilities */
 void
+glEnable (GLenum cap)
+{
+    PS2GL_SetCapability (cap, GL_TRUE);
+}
+
+/** TODO: implement all the OpenGL Capabilities */
+void
 glDisable (GLenum cap)
+{
+    PS2GL_SetCapability (cap, GL_FALSE);
+}
+
+GLboolean
+glIsEnabled (GLenum cap)
 {
     switch (cap)
     {
-    case GL_BLEND:
-    case GL_COLOR_LOGIC_OP:
-    case GL_CULL_FACE:
-    case GL_DITHER:
-    case GL_LINE_SMOOTH:
-    case GL_POLYGON_OFFSET_FILL:
-    case GL_POLYGON_OFFSET_LINE:
-    case GL_POLYGON_OFFSET_POINT:
-    case GL_POLYGON_SMOOTH:
-    case GL_STENCIL_TEST:
-        scr_printf ("PS2GL: Capability %d not implemented.\n", cap);
-        break;
     case GL_TEXTURE_2D:
-        gl.Caps.Texture2D = 0;
-        break;
+        return gl.Caps.Texture2D;
     case GL_SCISSOR_TEST:
-        gl.Caps.Scissor = 0;
-        break;
+        return gl.Caps.Scissor;
     case GL_DEPTH_TEST:
-        gl.Caps.DepthTest = 0;
+        return gl.Caps.DepthTest;
+    case GL_BLEND:
+        return gl.Caps.Blend;
+    case GL_CULL_FACE:
+        return gl.Caps.CullFace;
+    case GL_LIGHTING:
+        return gl.Caps.Lighting;
+    default:
+        return GL_FALSE;
+    }
+}
+
+static void
+PS2GL_SetClientState (GLenum cap, GLboolean value)
+{
+    switch (cap)
+    {
+    case GL_VERTEX_ARRAY:
+        gl.Draw.CurrentVertexArray.Enabled = value;
+        break;
+    case GL_NORMAL_ARRAY:
+        gl.Draw.CurrentNormalArray.Enabled = value;
+        break;
+    case GL_COLOR_ARRAY:
+        gl.Draw.CurrentColorArray.Enabled = value;
+        break;
+    case GL_TEXTURE_COORD_ARRAY:
+        gl.Tex.CurrentTexCoordsArray.Enabled = value;
+        break;
+    case GL_EDGE_FLAG_ARRAY:
+    case GL_INDEX_ARRAY:
+        /** not supported, ignored */
+        break;
+    default:
+        gl.CurrentError = GL_INVALID_ENUM;
         break;
     }
 }
@@ -95,45 +149,13 @@ glDisable (GLenum cap)
 void
 glEnableClientState (GLenum cap)
 {
-    switch (cap)
-    {
-    case GL_EDGE_FLAG_ARRAY:
-    case GL_INDEX_ARRAY:
-    case GL_NORMAL_ARRAY:
-        scr_printf ("PS2GL: ClientState %d not implemented.\n", cap);
-        break;
-    case GL_VERTEX_ARRAY:
-        gl.Draw.CurrentVertexArray.Enabled = 1;
-        break;
-    case GL_COLOR_ARRAY:
-        gl.Draw.CurrentColorArray.Enabled = 1;
-        break;
-    case GL_TEXTURE_COORD_ARRAY:
-        gl.Tex.CurrentTexCoordsArray.Enabled = 1;
-        break;
-    }
+    PS2GL_SetClientState (cap, GL_TRUE);
 }
 
 void
 glDisableClientState (GLenum cap)
 {
-    switch (cap)
-    {
-    case GL_EDGE_FLAG_ARRAY:
-    case GL_INDEX_ARRAY:
-    case GL_NORMAL_ARRAY:
-        scr_printf ("PS2GL: ClientState %d not implemented.\n", cap);
-        break;
-    case GL_VERTEX_ARRAY:
-        gl.Draw.CurrentVertexArray.Enabled = 0;
-        break;
-    case GL_COLOR_ARRAY:
-        gl.Draw.CurrentColorArray.Enabled = 0;
-        break;
-    case GL_TEXTURE_COORD_ARRAY:
-        gl.Tex.CurrentTexCoordsArray.Enabled = 0;
-        break;
-    }
+    PS2GL_SetClientState (cap, GL_FALSE);
 }
 
 void
@@ -142,7 +164,6 @@ glNormalPointer (GLenum type, GLsizei stride, const GLvoid *pointer)
     gl.Draw.CurrentNormalArray.Type = type;
     gl.Draw.CurrentNormalArray.Stride = stride;
     gl.Draw.CurrentNormalArray.Pointer = pointer;
-    gl.Draw.CurrentNormalArray.Enabled = 1;
 }
 
 const GLubyte *
@@ -164,7 +185,9 @@ glGetString (GLenum name)
 GLenum
 glGetError (void)
 {
-    return gl.CurrentError;
+    GLenum error = gl.CurrentError;
+    gl.CurrentError = GL_NO_ERROR;
+    return error;
 }
 
 void
@@ -220,7 +243,13 @@ glGetFloatv (GLenum pname, GLfloat *params)
         memcpy (params, gl.Matrix.ModelView, sizeof (gl.Matrix.ModelView));
         break;
     case GL_PROJECTION_MATRIX:
-        memcpy (params, gl.Matrix.Projection, sizeof (gl.Matrix.ModelView));
+        memcpy (params, gl.Matrix.Projection, sizeof (gl.Matrix.Projection));
+        break;
+    case GL_COLOR_CLEAR_VALUE:
+        memcpy (params, gl.Draw.ClearColor, sizeof (gl.Draw.ClearColor));
+        break;
+    case GL_CURRENT_COLOR:
+        memcpy (params, gl.Draw.CurrentColor, sizeof (gl.Draw.CurrentColor));
         break;
     default:
         gl.CurrentError = GL_INVALID_ENUM;
@@ -300,4 +329,88 @@ glDepthFunc (GLenum func)
     default:
         gl.CurrentError = GL_INVALID_ENUM;
     }
+}
+
+void
+glBlendFunc (GLenum sfactor, GLenum dfactor)
+{
+    gl.Draw.BlendSrc = sfactor;
+    gl.Draw.BlendDst = dfactor;
+}
+
+void
+glCullFace (GLenum mode)
+{
+    if (mode != GL_FRONT && mode != GL_BACK && mode != GL_FRONT_AND_BACK)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+
+    gl.Draw.CullFaceMode = mode;
+}
+
+void
+glFrontFace (GLenum mode)
+{
+    if (mode != GL_CW && mode != GL_CCW)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+
+    gl.Draw.FrontFace = mode;
+}
+
+void
+glLineWidth (GLfloat width)
+{
+    if (width <= 0.f)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+
+    /** TODO: the GS only draws 1 pixel wide lines */
+    gl.Draw.LineWidth = width;
+}
+
+void
+glPointSize (GLfloat size)
+{
+    if (size <= 0.f)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+
+    gl.Draw.PointSize = size;
+}
+
+void
+glColorMask (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)
+{
+    /** TODO: map into the GS FRAME register FBMSK */
+    (void)red;
+    (void)green;
+    (void)blue;
+    (void)alpha;
+}
+
+void
+glPixelStorei (GLenum pname, GLint param)
+{
+    /** Pixel data is always read tightly packed */
+    (void)pname;
+    (void)param;
+}
+
+void
+glFlush (void)
+{
+}
+
+void
+glFinish (void)
+{
 }

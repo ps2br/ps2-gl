@@ -36,7 +36,8 @@ typedef struct ps2_scissor
     GLsizei Width, Height;
 } PS2GL_Scissor;
 
-#define PS2GL_DRAW_MAX_VERTICES 4096
+/** divisible by 2, 3 and 4 so big batches can be split safely */
+#define PS2GL_DRAW_MAX_VERTICES 4092
 
 typedef struct ps2_draw_context_t
 {
@@ -44,11 +45,18 @@ typedef struct ps2_draw_context_t
     int VertexCount;
 
     PS2GL_Color CurrentColor;
+    PS2GL_Color ClearColor;
+    GLclampf ClearDepth;
     PS2GL_3DCoords CurrentNormal;
 
     GLenum CurrentMode;
     GLenum CurrentShadeModel;
     GLenum CurrentDepthFunc;
+
+    GLenum BlendSrc;
+    GLenum BlendDst;
+    GLenum CullFaceMode;
+    GLenum FrontFace;
 
     GLfloat LineWidth;
     GLfloat PointSize;

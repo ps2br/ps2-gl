@@ -26,6 +26,7 @@
 
 #include "ps2gl/matrix.h"
 #include "ps2gl/render.h"
+#include "ps2gl/texture.h"
 
 PS2GL_Context gl;
 
@@ -51,6 +52,9 @@ PS2GL_Init (PS2GL_Renderer *r)
     gl.Caps.Scissor = 0;
     gl.Caps.DepthBufferWriteEnable = 1;
     gl.Caps.DepthTest = 0;
+    gl.Caps.Blend = 0;
+    gl.Caps.CullFace = 0;
+    gl.Caps.Lighting = 0;
 
     gl.Hints.LineSmooth = GL_DONT_CARE;
     gl.Hints.PolygonSmooth = GL_DONT_CARE;
@@ -58,16 +62,30 @@ PS2GL_Init (PS2GL_Renderer *r)
     gl.Hints.PerpectiveCorrection = GL_DONT_CARE;
     gl.Hints.Fog = GL_DONT_CARE;
 
-    gl.Draw.CurrentColor[0] = 0.f;
-    gl.Draw.CurrentColor[1] = 0.f;
-    gl.Draw.CurrentColor[2] = 0.f;
+    /** OpenGL defaults */
+    gl.Draw.CurrentColor[0] = 1.f;
+    gl.Draw.CurrentColor[1] = 1.f;
+    gl.Draw.CurrentColor[2] = 1.f;
     gl.Draw.CurrentColor[3] = 1.f;
+
+    gl.Draw.ClearColor[0] = 0.f;
+    gl.Draw.ClearColor[1] = 0.f;
+    gl.Draw.ClearColor[2] = 0.f;
+    gl.Draw.ClearColor[3] = 0.f;
+    gl.Draw.ClearDepth = 1.f;
 
     gl.Draw.CurrentNormal[0] = 0.f;
     gl.Draw.CurrentNormal[1] = 0.f;
     gl.Draw.CurrentNormal[2] = 1.f;
 
-    gl.Draw.CurrentDepthFunc = GL_ALWAYS;
+    gl.Draw.CurrentDepthFunc = GL_LESS;
+    gl.Draw.CurrentShadeModel = GL_SMOOTH;
+    gl.Draw.CurrentMode = GL_TRIANGLES;
+
+    gl.Draw.BlendSrc = GL_ONE;
+    gl.Draw.BlendDst = GL_ZERO;
+    gl.Draw.CullFaceMode = GL_BACK;
+    gl.Draw.FrontFace = GL_CCW;
 
     gl.Draw.LineWidth = 1.f;
     gl.Draw.PointSize = 1.f;
@@ -85,4 +103,14 @@ PS2GL_Init (PS2GL_Renderer *r)
 void
 PS2GL_Shutdown (void)
 {
+    for (GLuint id = 1; id < PS2GL_TEXTURES_MAX; id++)
+    {
+        if (gl.Tex.Textures[id].Used)
+            glDeleteTextures (1, &id);
+    }
+
+    if (gl.Renderer && gl.Renderer->DeInit)
+        gl.Renderer->DeInit (gl.Renderer);
+
+    gl.Renderer = NULL;
 }

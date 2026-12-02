@@ -63,6 +63,10 @@ struct ps2gl_renderer_t
     void (*SetDepthMask) (PS2GL_Renderer *, GLboolean flag);
     void (*SetDepthFunc) (PS2GL_Renderer *, GLenum func);
     void (*EnableDepthTest) (PS2GL_Renderer *, GLboolean enabled);
+
+    /** Enables/disables alpha blending with an OpenGL blend function pair */
+    void (*SetBlend) (PS2GL_Renderer *, GLboolean enabled, GLenum src,
+                      GLenum dst);
     void (*DeInit) (PS2GL_Renderer *);
 
     /** Allocates the ImplTexture and fills Implementation-Specic data */
@@ -84,6 +88,14 @@ struct ps2gl_renderer_t
     void (*FinishImplTextureCreation) (PS2GL_Renderer *, PS2GL_ImplTexture *);
 
     void (*SetImplTextureFilter) (PS2GL_ImplTexture *, PS2GL_TextureFilter);
+
+    /**
+     * Vertices passed to the Draw* callbacks are already in window space:
+     * Coords[0..1] in pixels and Coords[2] is the depth in [0, 1]
+     * (0 = near, 1 = far), Color channels are in [0, 1].
+     */
+    void (*DrawLine) (PS2GL_Renderer *, GLenum shadeModel, PS2GL_Vertex *a,
+                      PS2GL_Vertex *b);
 
     void (*DrawFilledTriangle) (PS2GL_Renderer *, GLenum shadeModel,
                                 PS2GL_Vertex *a, PS2GL_Vertex *b,

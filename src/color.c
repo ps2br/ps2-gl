@@ -27,6 +27,7 @@ glColor3f (GLfloat red, GLfloat green, GLfloat blue)
     gl.Draw.CurrentColor[0] = red;
     gl.Draw.CurrentColor[1] = green;
     gl.Draw.CurrentColor[2] = blue;
+    gl.Draw.CurrentColor[3] = 1.f;
 }
 
 void
@@ -41,10 +42,10 @@ glColor4f (GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
 void
 glColor4ub (GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha)
 {
-    gl.Draw.CurrentColor[0] = red;
-    gl.Draw.CurrentColor[1] = green;
-    gl.Draw.CurrentColor[2] = blue;
-    gl.Draw.CurrentColor[3] = alpha;
+    gl.Draw.CurrentColor[0] = red / 255.f;
+    gl.Draw.CurrentColor[1] = green / 255.f;
+    gl.Draw.CurrentColor[2] = blue / 255.f;
+    gl.Draw.CurrentColor[3] = alpha / 255.f;
 }
 
 void
@@ -53,5 +54,5 @@ glColorPointer (GLint size, GLenum type, GLsizei stride, const GLvoid *pointer)
     gl.Draw.CurrentColorArray.Size = size;
     gl.Draw.CurrentColorArray.Type = type;
     gl.Draw.CurrentColorArray.Stride = stride;
-    gl.Draw.CurrentColorArray.Enabled = 1;
+    gl.Draw.CurrentColorArray.Pointer = pointer;
 }

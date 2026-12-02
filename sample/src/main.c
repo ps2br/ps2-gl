@@ -42,8 +42,8 @@ main (void)
     GLubyte ub_pixels[] = { 255, 0, 0,   255, 0,   255, 0,   255,
                             0,   0, 255, 255, 255, 255, 255, 255 };
 
-    GLfloat f_pixels[] = { 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f,
-                           0.f, 1.f, 0.f, 1.f, 1.f, 0.f, 0.f, 1.f };
+    GLubyte rgb_pixels[] = { 255, 255, 255, 0, 0, 255,
+                             0,   255, 0,   255, 0, 0 };
 
     glGenTextures (2, texs);
 
@@ -56,8 +56,8 @@ main (void)
     glBindTexture (GL_TEXTURE_2D, texs[1]);
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_FLOAT,
-                  f_pixels);
+    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_BYTE,
+                  rgb_pixels);
 
     glEnableClientState (GL_VERTEX_ARRAY);
     glEnableClientState (GL_TEXTURE_COORD_ARRAY);
@@ -81,6 +81,37 @@ main (void)
         glBindTexture (GL_TEXTURE_2D, texs[0]);
 
         glDrawElements (GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, indices);
+
+        /** 2D overlay: untextured quad + line drawn in immediate mode */
+        glDisable (GL_TEXTURE_2D);
+        glMatrixMode (GL_PROJECTION);
+        glPushMatrix ();
+        glLoadIdentity ();
+        glOrtho (0, renderer->GetWidth (renderer),
+                 renderer->GetHeight (renderer), 0, -1, 1);
+        glMatrixMode (GL_MODELVIEW);
+        glLoadIdentity ();
+
+        glEnable (GL_BLEND);
+        glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        glBegin (GL_QUADS);
+        glColor4ub (255, 255, 0, 128);
+        glVertex2f (20.f, 20.f);
+        glVertex2f (20.f, 80.f);
+        glVertex2f (140.f, 80.f);
+        glVertex2f (140.f, 20.f);
+        glEnd ();
+
+        glBegin (GL_LINES);
+        glColor4ub (0, 255, 255, 255);
+        glVertex2f (20.f, 100.f);
+        glVertex2f (300.f, 100.f);
+        glEnd ();
+
+        glDisable (GL_BLEND);
+        glMatrixMode (GL_PROJECTION);
+        glPopMatrix ();
 
         gl.Renderer->SwapBuffers (gl.Renderer);
 

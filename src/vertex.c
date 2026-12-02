@@ -37,18 +37,29 @@ PS2GL_SetVertexState (PS2GL_Vertex *v)
     v->TexCoords[1] = gl.Tex.CurrentTexCoords[1];
 }
 
-void
-glVertex2i (int x, int y)
+/** Makes room for a new vertex, flushing independent primitives
+ *  (lines, triangles, quads) when the buffer is full.
+ *  Returns NULL if the vertex can't be stored. */
+static PS2GL_Vertex *
+PS2GL_NextVertex (void)
 {
     if (gl.Draw.VertexCount >= PS2GL_DRAW_MAX_VERTICES)
-        return;
+    {
+        GLenum mode = gl.Draw.CurrentMode;
+        if (mode != GL_TRIANGLES && mode != GL_QUADS && mode != GL_LINES)
+            return NULL;
 
-    PS2GL_Vertex *v = &gl.Draw.Vertices[gl.Draw.VertexCount++];
-    v->Coords[0] = x;
-    v->Coords[1] = y;
-    v->Coords[2] = 0;
+        glEnd ();
+        glBegin (mode);
+    }
 
-    PS2GL_SetVertexState (v);
+    return &gl.Draw.Vertices[gl.Draw.VertexCount++];
+}
+
+void
+glVertex2i (GLint x, GLint y)
+{
+    glVertex3f ((GLfloat)x, (GLfloat)y, 0.f);
 }
 
 void
@@ -60,10 +71,10 @@ glVertex2f (GLfloat x, GLfloat y)
 void
 glVertex3f (GLfloat x, GLfloat y, GLfloat z)
 {
-    if (gl.Draw.VertexCount >= PS2GL_DRAW_MAX_VERTICES)
+    PS2GL_Vertex *v = PS2GL_NextVertex ();
+    if (!v)
         return;
 
-    PS2GL_Vertex *v = &gl.Draw.Vertices[gl.Draw.VertexCount++];
     v->Coords[0] = x;
     v->Coords[1] = y;
     v->Coords[2] = z;
