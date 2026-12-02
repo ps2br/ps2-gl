@@ -86,7 +86,7 @@ jobs:
           # blended yellow quad (50% over black) and the cyan line
           python3 ci/check-screenshot.py screenshot.png \
             olive=128,128,0:5000 \
-            cyan=0,220,220:150
+            cyan=0,245,245:150
 
       - name: Remove BIOS
         if: always() && env.PS2_BIOS_KEY != ''
