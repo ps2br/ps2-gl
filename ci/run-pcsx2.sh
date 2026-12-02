@@ -41,6 +41,7 @@ sed -i \
     -e 's/^Backend = Cubeb/Backend = Null/' \
     -e 's/^EnableEEConsole = .*/EnableEEConsole = true/' \
     -e 's/^EnableIOPConsole = .*/EnableIOPConsole = true/' \
+    -e 's/^HostFs = .*/HostFs = true/' \
     "$INI"
 
 "$PCSX2" -datapath "$DATA" -batch -fastboot -logfile "${OUT%.png}.log" -elf "$ELF" >/dev/null 2>&1 &
