@@ -84,8 +84,8 @@ glDeleteTextures (GLsizei n, const GLuint *textures)
             continue;
 
         PS2GL_Texture *tex = &gl.Tex.Textures[id];
-        /** TODO: the GS VRAM used by the texture is not released yet */
-        free (tex->ImplTexture);
+        if (tex->ImplTexture)
+            gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
         memset (tex, 0, sizeof *tex);
 
         if (gl.Tex.BoundTexture == id)
@@ -233,8 +233,7 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
 
     if (tex->ImplTexture)
     {
-        /** TODO: release the previous GS VRAM */
-        free (tex->ImplTexture);
+        gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
         tex->ImplTexture = NULL;
     }
 
@@ -249,7 +248,7 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
     u8 *mem = gl.Renderer->AllocateImplTextureMem (tex->ImplTexture);
     if (!mem)
     {
-        free (tex->ImplTexture);
+        gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
         tex->ImplTexture = NULL;
         gl.CurrentError = GL_OUT_OF_MEMORY;
         return;
@@ -289,11 +288,29 @@ glTexSubImage2D (GLenum target, GLint level, GLint xoffset, GLint yoffset,
         return;
     }
 
-    /** TODO: needs a renderer callback to re-upload part of a texture */
-    (void)level;
-    (void)format;
-    (void)type;
-    (void)pixels;
+    GLint components = PS2GL_FormatComponents (format);
+    if (components == 0 || type != GL_UNSIGNED_BYTE)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+
+    /** only the base level exists */
+    if (level != 0 || !tex->ImplTexture || !pixels || width <= 0 || height <= 0)
+        return;
+
+    /** the RAM copy is updated and uploaded again on the next draw */
+    u8 *mem = gl.Renderer->GetImplTextureMem (tex->ImplTexture);
+    const GLubyte *src = pixels;
+
+    for (GLsizei row = 0; row < height; row++)
+    {
+        u8 *dst = mem + ((size_t)(yoffset + row) * tex->Width + xoffset) * 4;
+        PS2GL_ConvertPixels (dst, src, width, format);
+        src += (size_t)width * components;
+    }
+
+    gl.Renderer->InvalidateImplTexture (gl.Renderer, tex->ImplTexture);
 }
 
 void

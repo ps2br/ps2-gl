@@ -147,6 +147,51 @@ main (void)
         glEnd ();
         glDisable (GL_SCISSOR_TEST);
 
+        /** a texture created, updated and deleted every frame: without
+         *  releasing VRAM this runs out of memory after a few frames.
+         *  Left half spring green (glTexSubImage2D), right half violet */
+        {
+            static GLubyte image[128 * 128 * 4];
+            static GLubyte half[64 * 128 * 3];
+            for (int i = 0; i < 128 * 128; i++)
+            {
+                image[i * 4 + 0] = 128;
+                image[i * 4 + 1] = 0;
+                image[i * 4 + 2] = 255;
+                image[i * 4 + 3] = 255;
+            }
+            for (int i = 0; i < 64 * 128; i++)
+            {
+                half[i * 3 + 0] = 0;
+                half[i * 3 + 1] = 255;
+                half[i * 3 + 2] = 128;
+            }
+
+            GLuint frameTex;
+            glGenTextures (1, &frameTex);
+            glBindTexture (GL_TEXTURE_2D, frameTex);
+            glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, 128, 128, 0, GL_RGBA,
+                          GL_UNSIGNED_BYTE, image);
+            glTexSubImage2D (GL_TEXTURE_2D, 0, 0, 0, 64, 128, GL_RGB,
+                             GL_UNSIGNED_BYTE, half);
+
+            glEnable (GL_TEXTURE_2D);
+            glColor4ub (255, 255, 255, 255);
+            glBegin (GL_QUADS);
+            glTexCoord2f (0.f, 0.f);
+            glVertex2f (480.f, 20.f);
+            glTexCoord2f (0.f, 1.f);
+            glVertex2f (480.f, 140.f);
+            glTexCoord2f (1.f, 1.f);
+            glVertex2f (600.f, 140.f);
+            glTexCoord2f (1.f, 0.f);
+            glVertex2f (600.f, 20.f);
+            glEnd ();
+            glDisable (GL_TEXTURE_2D);
+
+            glDeleteTextures (1, &frameTex);
+        }
+
         glMatrixMode (GL_PROJECTION);
         glPopMatrix ();
 

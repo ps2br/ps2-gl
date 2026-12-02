@@ -31,8 +31,13 @@
   ./tests/host/run.sh
   ```
 
+# Textures
+  Textures are managed by the gsKit texture manager: images stay in RAM and are
+  uploaded to VRAM when they are drawn, the VRAM of textures not used anymore is
+  reused, so all the textures don't need to fit in VRAM at the same time.
+  `glDeleteTextures` releases the VRAM right away and the RAM after the frame is drawn.
+
 # Known limitations
-  - Texture VRAM is not released by `glDeleteTextures`.
   - The library is installed as `libps2gl.a`, the same name used by
     [ps2dev/ps2gl](https://github.com/ps2dev/ps2gl), which ships with ps2sdk-ports.
 
@@ -102,7 +107,7 @@
     - [X] glBindTexture
     - [X] glTexCoordPointer
     - [X] glDeleteTextures
-    - [ ] glTexSubImage2D
+    - [X] glTexSubImage2D
     - [X] glLineWidth / glPointSize (stored only)
     - [X] glLoadMatrixf
     - [X] glIsEnabled

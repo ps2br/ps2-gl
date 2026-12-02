@@ -18,9 +18,13 @@ static void*AM(PS2GL_ImplTexture*t){return t->mem=malloc(t->w*t->h*4);}
 static u32 GS(PS2GL_ImplTexture*t){return t->w*t->h*4;}
 static void FT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){}
 static void SF(PS2GL_ImplTexture*t,PS2GL_TextureFilter f){}
+static int ndestroy, ninval;
+static void*GM(PS2GL_ImplTexture*t){return t->mem;}
+static void IV(PS2GL_Renderer*r,PS2GL_ImplTexture*t){ninval++;}
+static void DT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){ndestroy++;free(t->mem);free(t);}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
- PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;
+ PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;
  PS2GL_Init(&r);
  glViewport(0,0,640,448);
  glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1);
@@ -53,7 +57,14 @@ int main(){ int fails=0;
  unsigned char *m=gl.Tex.Textures[t].ImplTexture->mem; CHECK(m[3]==0x80 && m[7]==0 && m[4]==4);
  glEnable(GL_TEXTURE_2D);
  glBegin(GL_TRIANGLES); glVertex2f(0,0);glVertex2f(0,10);glVertex2f(10,10); glEnd(); CHECK(ntex==1);
- glDeleteTextures(1,&t); CHECK(!gl.Tex.Textures[t].Used);
+ /* glTexSubImage2D updates the RAM copy (RGB row of 1 pixel at x=1) */
+ unsigned char sub[3]={9,8,7}; ninval=0;
+ glTexSubImage2D(GL_TEXTURE_2D,0,1,0,1,1,GL_RGB,GL_UNSIGNED_BYTE,sub);
+ CHECK(glGetError()==GL_NO_ERROR); CHECK(m[4]==9 && m[5]==8 && m[6]==7 && m[7]==0x80 && m[0]==1); CHECK(ninval==1);
+ glTexSubImage2D(GL_TEXTURE_2D,0,1,0,2,1,GL_RGB,GL_UNSIGNED_BYTE,sub); CHECK(glGetError()==GL_INVALID_VALUE);
+ /* re-specifying and deleting release the renderer texture */
+ ndestroy=0; glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,1,0,GL_RGBA,GL_UNSIGNED_BYTE,px); CHECK(ndestroy==1);
+ glDeleteTextures(1,&t); CHECK(!gl.Tex.Textures[t].Used); CHECK(ndestroy==2);
  /* big batch split */
  ntri=0; glDisable(GL_TEXTURE_2D);
  glBegin(GL_TRIANGLES); for(int i=0;i<3*2000;i++) glVertex2f(i%3==1?10:0, i%3==2?10:0); glEnd();

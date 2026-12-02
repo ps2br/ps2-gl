@@ -88,8 +88,19 @@ struct ps2gl_renderer_t
 
     u32 (*GetImplTextureSize) (PS2GL_ImplTexture *);
 
-    /** Send the Texture into PS2 VRAM and Frees from RAM */
+    /** Called once the image data has been written, the texture becomes
+     *  usable for drawing. The image stays in RAM (the renderer may upload
+     *  it to VRAM on demand) until DestroyImplTexture */
     void (*FinishImplTextureCreation) (PS2GL_Renderer *, PS2GL_ImplTexture *);
+
+    /** Image data (in RAM) of a finished texture, see AllocateImplTextureMem */
+    void *(*GetImplTextureMem) (PS2GL_ImplTexture *);
+
+    /** The image data changed, the renderer must use the new data */
+    void (*InvalidateImplTexture) (PS2GL_Renderer *, PS2GL_ImplTexture *);
+
+    /** Releases the texture: VRAM, image data and the ImplTexture itself */
+    void (*DestroyImplTexture) (PS2GL_Renderer *, PS2GL_ImplTexture *);
 
     void (*SetImplTextureFilter) (PS2GL_ImplTexture *, PS2GL_TextureFilter);
 

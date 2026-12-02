@@ -25,6 +25,7 @@
 
 #include <GL/gl.h>
 #include <dmaKit.h>
+#include <kernel.h>
 #include <gsKit.h>
 
 #include "ps2gl/types.h"
@@ -36,7 +37,12 @@ struct ps2gl_renderer_platform_t
     GSGLOBAL *Gs;
     int DepthFunc; /** GSKit_ZTestMode used while depth test is enabled */
     u32 ZMax;      /** Biggest Z value for the current Z buffer format */
+
+    /** textures destroyed during the frame, freed after the queue runs */
+    PS2GL_ImplTexture *PendingFree;
 };
+
+static void GSKit_FreePendingTextures (PS2GL_Renderer *self);
 
 static GLsizei
 GSKit_GetWidth (PS2GL_Renderer *self)
@@ -72,7 +78,10 @@ GSKit_SwapBuffers (PS2GL_Renderer *self)
 {
     /** Execute the queued drawing first, then wait for vsync and flip */
     gsKit_queue_exec (self->Platform->Gs);
+    GSKit_FreePendingTextures (self);
     gsKit_sync_flip (self->Platform->Gs);
+    /** lets the texture manager reuse VRAM of textures not drawn anymore */
+    gsKit_TexManager_nextFrame (self->Platform->Gs);
 }
 
 static void
@@ -248,17 +257,11 @@ GSKit_SetAlphaTest (PS2GL_Renderer *self, GLboolean enabled, GLenum func,
     gsKit_set_test (gs, enabled ? GS_ATEST_ON : GS_ATEST_OFF);
 }
 
-static void
-GSKit_DeInit (PS2GL_Renderer *self)
-{
-    gsKit_deinit_global (self->Platform->Gs);
-    free (self->Platform);
-    free (self);
-}
 
 struct ps2gl_impl_texture_t
 {
     GSTEXTURE Gs;
+    PS2GL_ImplTexture *NextPendingFree;
 };
 
 static inline u32
@@ -314,13 +317,75 @@ GSKit_AllocateImplTextureMem (PS2GL_ImplTexture *self)
     return (self->Gs.Mem = memalign (128, GSKit_GetImplTextureSize (self)));
 }
 
-extern int gsKit_texture_finish (GSGLOBAL *, GSTEXTURE *);
-
+/**
+ * Textures are handled by the gsKit texture manager: the image stays in
+ * RAM and is uploaded to VRAM when it is bound for drawing. VRAM of
+ * textures not used anymore is reused (least recently used first), so
+ * the textures don't need to fit in VRAM all at once.
+ */
 static void
 GSKit_FinishImplTextureCreation (PS2GL_Renderer *self,
                                  PS2GL_ImplTexture *texture)
 {
-    gsKit_texture_finish (self->Platform->Gs, &texture->Gs);
+    /** the image is read by DMA: write the data cache back to RAM */
+    FlushCache (0);
+    gsKit_TexManager_invalidate (self->Platform->Gs, &texture->Gs);
+}
+
+static void *
+GSKit_GetImplTextureMem (PS2GL_ImplTexture *self)
+{
+    return self->Gs.Mem;
+}
+
+static void
+GSKit_InvalidateImplTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
+{
+    FlushCache (0);
+    gsKit_TexManager_invalidate (self->Platform->Gs, &texture->Gs);
+}
+
+static void
+GSKit_DestroyImplTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
+{
+    if (!texture)
+        return;
+
+    gsKit_TexManager_free (self->Platform->Gs, &texture->Gs);
+
+    /** the drawing queued in this frame may still read the image (it runs
+     *  in SwapBuffers), so the memory is released after that */
+    texture->NextPendingFree = self->Platform->PendingFree;
+    self->Platform->PendingFree = texture;
+}
+
+static void
+GSKit_FreePendingTextures (PS2GL_Renderer *self)
+{
+    PS2GL_ImplTexture *texture = self->Platform->PendingFree;
+    if (!texture)
+        return;
+
+    /** the GIF DMA of the queue must be done reading the images */
+    dmaKit_wait (DMA_CHANNEL_GIF, 0);
+    self->Platform->PendingFree = NULL;
+
+    while (texture)
+    {
+        PS2GL_ImplTexture *next = texture->NextPendingFree;
+        free (texture->Gs.Mem);
+        free (texture);
+        texture = next;
+    }
+}
+
+static void
+GSKit_DeInit (PS2GL_Renderer *self)
+{
+    GSKit_FreePendingTextures (self);
+    gsKit_deinit_global (self->Platform->Gs);
+    free (self->Platform);
+    free (self);
 }
 
 static void
@@ -407,6 +472,9 @@ GSKit_DrawFilledTexturedTriangle (PS2GL_Renderer *self, GLenum shadeModel,
     float w = texture->Gs.Width;
     float h = texture->Gs.Height;
 
+    /** uploads the texture to VRAM when it is not there */
+    gsKit_TexManager_bind (gs, &texture->Gs);
+
     u64 cc = GSKit_TexColor (c);
     u64 ca = (shadeModel == GL_FLAT) ? cc : GSKit_TexColor (a);
     u64 cb = (shadeModel == GL_FLAT) ? cc : GSKit_TexColor (b);
@@ -434,6 +502,8 @@ PS2GL_InitGSKitRenderer (void)
 
     self->Platform->Gs = gsKit_init_global ();
     gsKit_init_screen (self->Platform->Gs);
+    /** the VRAM left after the frame/Z buffers belongs to the textures */
+    gsKit_TexManager_init (self->Platform->Gs);
     dmaKit_init (D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC,
                  D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
     dmaKit_chan_init (DMA_CHANNEL_GIF);
@@ -468,6 +538,9 @@ PS2GL_InitGSKitRenderer (void)
     self->AllocateImplTextureMem = GSKit_AllocateImplTextureMem;
     self->GetImplTextureSize = GSKit_GetImplTextureSize;
     self->FinishImplTextureCreation = GSKit_FinishImplTextureCreation;
+    self->GetImplTextureMem = GSKit_GetImplTextureMem;
+    self->InvalidateImplTexture = GSKit_InvalidateImplTexture;
+    self->DestroyImplTexture = GSKit_DestroyImplTexture;
     self->SetImplTextureFilter = GSKit_SetImplTextureFilter;
 
     self->DrawLine = GSKit_DrawLine;
