@@ -341,3 +341,45 @@ glTexParameterf (GLenum target, GLenum pname, GLfloat param)
 {
     glTexParameteri (target, pname, (GLint)param);
 }
+
+static size_t
+PS2GL_PixelsSize (GLsizei width, GLsizei height, GLenum format, GLenum type)
+{
+    int components = PS2GL_FormatComponents (format);
+    size_t typeSize = (type == GL_FLOAT) ? 4 : (type == GL_UNSIGNED_SHORT) ? 2 : 1;
+    return (size_t)width * height * (components ? components : 4) * typeSize;
+}
+
+void
+glGetTexImage (GLenum target, GLint level, GLenum format, GLenum type,
+               GLvoid *pixels)
+{
+    if (target != GL_TEXTURE_2D || gl.Tex.BoundTexture == 0 || !pixels)
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+
+    /** TODO: download the texture from the GS VRAM.
+     *  Until then the pixels are returned zeroed. */
+    PS2GL_Texture *tex = &gl.Tex.Textures[gl.Tex.BoundTexture];
+    (void)level;
+    memset (pixels, 0, PS2GL_PixelsSize (tex->Width, tex->Height, format, type));
+}
+
+void
+glReadPixels (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format,
+              GLenum type, GLvoid *pixels)
+{
+    if (width < 0 || height < 0 || !pixels)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+
+    /** TODO: download the framebuffer from the GS VRAM.
+     *  Until then the pixels are returned zeroed. */
+    (void)x;
+    (void)y;
+    memset (pixels, 0, PS2GL_PixelsSize (width, height, format, type));
+}

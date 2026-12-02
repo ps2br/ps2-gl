@@ -66,7 +66,8 @@
   
     - [X] glPolygonMode
     - [X] glGetFloatv
-    - [ ] glReadPixels
+    - [ ] glReadPixels (stub, returns zeroed pixels)
+    - [ ] glGetTexImage (stub, returns zeroed pixels)
 
     - [X] glDrawArrays
     - [X] glDrawElements
