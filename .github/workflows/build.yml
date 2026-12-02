@@ -28,3 +28,74 @@ jobs:
         with:
           name: ps2gl_sample
           path: build/sample/ps2gl_sample
+
+  # Runs the sample on PCSX2 and checks a screenshot.
+  # The BIOS is stored encrypted (ci/ps2-bios.bin.gpg), the key is the
+  # PS2_BIOS_KEY secret; without it (i.e. pull requests from forks) the job is skipped.
+  emulator:
+    needs: ps2
+    runs-on: ubuntu-24.04
+    env:
+      PS2_BIOS_KEY: ${{ secrets.PS2_BIOS_KEY }}
+      PCSX2_VERSION: v2.8.2
+    steps:
+      - uses: actions/checkout@v4
+        if: env.PS2_BIOS_KEY != ''
+
+      - uses: actions/download-artifact@v4
+        if: env.PS2_BIOS_KEY != ''
+        with:
+          name: ps2gl_sample
+          path: elf
+
+      - name: Install emulator dependencies
+        if: env.PS2_BIOS_KEY != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11-utils xdotool imagemagick python3-pil \
+            libegl1 libopengl0 libgl1-mesa-dri libglx-mesa0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 libxcb-xkb1
+
+      - name: Install PCSX2
+        if: env.PS2_BIOS_KEY != ''
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSL -o pcsx2.AppImage \
+            "https://github.com/PCSX2/pcsx2/releases/download/${PCSX2_VERSION}/pcsx2-${PCSX2_VERSION}-linux-appimage-x64-Qt.AppImage"
+          chmod +x pcsx2.AppImage
+          ./pcsx2.AppImage --appimage-extract >/dev/null
+          echo "PCSX2=$RUNNER_TEMP/squashfs-root/usr/bin/pcsx2-qt" >> "$GITHUB_ENV"
+
+      - name: Decrypt BIOS
+        if: env.PS2_BIOS_KEY != ''
+        run: |
+          gpg --batch --quiet --pinentry-mode loopback --passphrase "$PS2_BIOS_KEY" \
+            --decrypt ci/ps2-bios.bin.gpg > "$RUNNER_TEMP/ps2-bios.bin"
+          echo "PS2_BIOS=$RUNNER_TEMP/ps2-bios.bin" >> "$GITHUB_ENV"
+
+      - name: Run sample
+        if: env.PS2_BIOS_KEY != ''
+        run: |
+          chmod +x elf/ps2gl_sample
+          ./ci/run-pcsx2.sh elf/ps2gl_sample screenshot.png 25
+
+      - name: Check screenshot
+        if: env.PS2_BIOS_KEY != ''
+        run: |
+          # blended yellow quad (50% over black) and the cyan line
+          python3 ci/check-screenshot.py screenshot.png \
+            olive=128,128,0:5000 \
+            cyan=0,220,220:150
+
+      - name: Remove BIOS
+        if: always() && env.PS2_BIOS_KEY != ''
+        run: rm -f "$RUNNER_TEMP/ps2-bios.bin"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && env.PS2_BIOS_KEY != ''
+        with:
+          name: pcsx2-screenshot
+          path: |
+            screenshot.png
+            screenshot.log
