@@ -1,0 +1,30 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  ps2:
+    runs-on: ubuntu-latest
+    container: ps2dev/ps2dev:latest
+    steps:
+      - name: Install build dependencies
+        run: apk add --no-cache build-base cmake
+
+      - uses: actions/checkout@v4
+
+      - name: Build library and sample
+        run: |
+          cmake -B build \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/ps2dev.cmake \
+            -DPS2GL_BUILD_SAMPLE=ON
+          cmake --build build
+
+      - name: Host tests
+        run: ./tests/host/run.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps2gl_sample
+          path: build/sample/ps2gl_sample
