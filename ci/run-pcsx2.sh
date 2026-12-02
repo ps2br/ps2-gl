@@ -38,6 +38,7 @@ sed -i \
     -e 's/^ConfirmShutdown = .*/ConfirmShutdown = false/' \
     -e "s/^BIOS = .*/BIOS = $(basename "$PS2_BIOS")/" \
     -e 's/^Renderer = .*/Renderer = 13/' \
+    -e 's/^Backend = Cubeb/Backend = Null/' \
     "$INI"
 
 "$PCSX2" -datapath "$DATA" -batch -fastboot -logfile "${OUT%.png}.log" -elf "$ELF" >/dev/null 2>&1 &
