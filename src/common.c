@@ -56,13 +56,15 @@ PS2GL_SetCapability (GLenum cap, GLboolean value)
     case GL_LIGHTING:
         gl.Caps.Lighting = value;
         break;
+    case GL_ALPHA_TEST:
+        gl.Caps.AlphaTest = value;
+        break;
 
     /** Accepted but without effect on the GS */
     case GL_DITHER:
     case GL_NORMALIZE:
     case GL_LIGHT0:
     case GL_COLOR_MATERIAL:
-    case GL_ALPHA_TEST:
     case GL_FOG:
     case GL_LINE_SMOOTH:
     case GL_POLYGON_SMOOTH:
@@ -106,6 +108,8 @@ glIsEnabled (GLenum cap)
         return gl.Caps.Texture2D;
     case GL_SCISSOR_TEST:
         return gl.Caps.Scissor;
+    case GL_ALPHA_TEST:
+        return gl.Caps.AlphaTest;
     case GL_DEPTH_TEST:
         return gl.Caps.DepthTest;
     case GL_BLEND:
@@ -413,4 +417,27 @@ glFlush (void)
 void
 glFinish (void)
 {
+}
+
+void
+glAlphaFunc (GLenum func, GLclampf ref)
+{
+    switch (func)
+    {
+    case GL_NEVER:
+    case GL_LESS:
+    case GL_EQUAL:
+    case GL_LEQUAL:
+    case GL_GREATER:
+    case GL_NOTEQUAL:
+    case GL_GEQUAL:
+    case GL_ALWAYS:
+        break;
+    default:
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+
+    gl.Draw.AlphaFunc = func;
+    gl.Draw.AlphaRef = ref < 0.f ? 0.f : (ref > 1.f ? 1.f : ref);
 }

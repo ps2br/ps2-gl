@@ -29,6 +29,8 @@
 
 #include "ps2gl/types.h"
 
+#define CLAMP01(x) (fminf (fmaxf ((x), 0.0f), 1.0f))
+
 struct ps2gl_renderer_platform_t
 {
     GSGLOBAL *Gs;
@@ -77,9 +79,27 @@ static void
 GSKit_SetScissor (PS2GL_Renderer *self, GLint x, GLint y, GLsizei width,
                   GLsizei height)
 {
-    gsKit_set_scissor (
-        self->Platform->Gs,
-        GS_SETREG_SCISSOR (x, y, x + width - 1, y + height - 1));
+    GSGLOBAL *gs = self->Platform->Gs;
+
+    /** keep the rectangle inside the frame buffer */
+    GLint x0 = x < 0 ? 0 : x;
+    GLint y0 = y < 0 ? 0 : y;
+    GLint x1 = x + width - 1;
+    GLint y1 = y + height - 1;
+    if (x1 > gs->Width - 1)
+        x1 = gs->Width - 1;
+    if (y1 > gs->Height - 1)
+        y1 = gs->Height - 1;
+
+    /** an empty rectangle must reject every pixel: the GS can't express
+     *  it, so it is moved out of the visible area */
+    if (x1 < x0 || y1 < y0)
+    {
+        x0 = x1 = gs->Width;
+        y0 = y1 = gs->Height;
+    }
+
+    gsKit_set_scissor (gs, GS_SETREG_SCISSOR (x0, x1, y0, y1));
 }
 
 static void
@@ -182,6 +202,52 @@ GSKit_SetBlend (PS2GL_Renderer *self, GLboolean enabled, GLenum src,
     gs->PrimAlphaEnable = GS_SETTING_ON;
 }
 
+/** GS TEST register alpha test methods */
+static u8
+GSKit_AlphaFuncToATST (GLenum func)
+{
+    switch (func)
+    {
+    case GL_NEVER:
+        return 0;
+    case GL_LESS:
+        return 2;
+    case GL_LEQUAL:
+        return 3;
+    case GL_EQUAL:
+        return 4;
+    case GL_GEQUAL:
+        return 5;
+    case GL_GREATER:
+        return 6;
+    case GL_NOTEQUAL:
+        return 7;
+    case GL_ALWAYS:
+    default:
+        return 1;
+    }
+}
+
+static void
+GSKit_SetAlphaTest (PS2GL_Renderer *self, GLboolean enabled, GLenum func,
+                    GLclampf ref)
+{
+    GSGLOBAL *gs = self->Platform->Gs;
+    /** alpha is stored with 0x80 meaning 1.0 (see GSKit_Color) */
+    u8 aref = (u8)(CLAMP01 (ref) * 128.0f);
+    u8 atst = GSKit_AlphaFuncToATST (func);
+    u8 ate = enabled ? 1 : 0;
+
+    if (gs->Test->ATE == ate && gs->Test->ATST == atst
+        && gs->Test->AREF == aref)
+        return;
+
+    gs->Test->ATST = atst;
+    gs->Test->AREF = aref;
+    gs->Test->AFAIL = 0; /** KEEP: neither color nor depth are written */
+    gsKit_set_test (gs, enabled ? GS_ATEST_ON : GS_ATEST_OFF);
+}
+
 static void
 GSKit_DeInit (PS2GL_Renderer *self)
 {
@@ -263,8 +329,6 @@ GSKit_SetImplTextureFilter (PS2GL_ImplTexture *self,
 {
     self->Gs.Filter = GSKit_TextureFilterToGsKit (filter);
 }
-
-#define CLAMP01(x) (fminf (fmaxf ((x), 0.0f), 1.0f))
 
 /** Untextured primitives: RGB is used as is (0..255),
  *  alpha 0x80 means fully opaque for the GS blending unit */
@@ -397,6 +461,7 @@ PS2GL_InitGSKitRenderer (void)
     self->SetDepthFunc = GSKit_SetDepthFunc;
     self->EnableDepthTest = GSKit_EnableDepthTest;
     self->SetBlend = GSKit_SetBlend;
+    self->SetAlphaTest = GSKit_SetAlphaTest;
     self->DeInit = GSKit_DeInit;
 
     self->CreateImplTexture = GSKit_CreateImplTexture;

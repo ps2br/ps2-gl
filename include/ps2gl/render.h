@@ -67,6 +67,10 @@ struct ps2gl_renderer_t
     /** Enables/disables alpha blending with an OpenGL blend function pair */
     void (*SetBlend) (PS2GL_Renderer *, GLboolean enabled, GLenum src,
                       GLenum dst);
+
+    /** Enables/disables the alpha test, ref is in [0, 1] */
+    void (*SetAlphaTest) (PS2GL_Renderer *, GLboolean enabled, GLenum func,
+                          GLclampf ref);
     void (*DeInit) (PS2GL_Renderer *);
 
     /** Allocates the ImplTexture and fills Implementation-Specic data */

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks that a screenshot contains enough pixels of the given colors.
 
-usage: check-screenshot.py <png> <name>=<r>,<g>,<b>:<min pixels> ...
+usage: check-screenshot.py <png> <name>=<r>,<g>,<b>:<min pixels>[:<max pixels>] ...
 
 Colors are matched with a small tolerance, so blended/filtered pixels
 from the emulator still count.
@@ -20,7 +20,7 @@ def main():
 
     for spec in sys.argv[2:]:
         name, rest = spec.split("=")
-        rgb, minimum = rest.split(":")
+        rgb, minimum, *maximum = rest.split(":")
         r, g, b = (int(c) for c in rgb.split(","))
         count = sum(
             1
@@ -29,9 +29,14 @@ def main():
             and abs(pg - g) <= TOLERANCE
             and abs(pb - b) <= TOLERANCE
         )
-        status = "ok" if count >= int(minimum) else "FAIL"
-        ok &= status == "ok"
-        print(f"{status:4} {name}: {count} pixels (min {minimum})")
+        limit = f"min {minimum}"
+        good = count >= int(minimum)
+        if maximum:
+            limit += f", max {maximum[0]}"
+            good &= count <= int(maximum[0])
+        status = "ok" if good else "FAIL"
+        ok &= good
+        print(f"{status:4} {name}: {count} pixels ({limit})")
 
     sys.exit(0 if ok else 1)
 

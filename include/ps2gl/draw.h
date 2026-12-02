@@ -58,6 +58,9 @@ typedef struct ps2_draw_context_t
     GLenum CullFaceMode;
     GLenum FrontFace;
 
+    GLenum AlphaFunc;
+    GLclampf AlphaRef;
+
     GLfloat LineWidth;
     GLfloat PointSize;
 

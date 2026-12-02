@@ -73,6 +73,17 @@ main (void)
         glMatrixMode (GL_MODELVIEW);
         glLoadIdentity ();
 
+        /** floor that goes behind the camera: needs near plane clipping,
+         *  without it the whole quad would be dropped */
+        glDisable (GL_TEXTURE_2D);
+        glBegin (GL_QUADS);
+        glColor4ub (255, 0, 255, 255);
+        glVertex3f (-3.f, -1.f, 2.f);
+        glVertex3f (3.f, -1.f, 2.f);
+        glVertex3f (3.f, -1.f, -30.f);
+        glVertex3f (-3.f, -1.f, -30.f);
+        glEnd ();
+
         glTranslatef (0.f, 0.f, -5.f);
         glRotatef (angle, 0.f, 1.f, 0.f);
 
@@ -110,6 +121,32 @@ main (void)
         glEnd ();
 
         glDisable (GL_BLEND);
+
+        /** alpha test: the orange quad (alpha 0.25) must be rejected */
+        glEnable (GL_ALPHA_TEST);
+        glAlphaFunc (GL_GREATER, 0.5f);
+        glBegin (GL_QUADS);
+        glColor4ub (255, 128, 0, 64);
+        glVertex2f (160.f, 20.f);
+        glVertex2f (160.f, 80.f);
+        glVertex2f (220.f, 80.f);
+        glVertex2f (220.f, 20.f);
+        glEnd ();
+        glDisable (GL_ALPHA_TEST);
+
+        /** scissor: only a 60x60 square of this wide pink quad is drawn
+         *  (glScissor uses a bottom-left origin) */
+        glEnable (GL_SCISSOR_TEST);
+        glScissor (400, renderer->GetHeight (renderer) - 180, 60, 60);
+        glBegin (GL_QUADS);
+        glColor4ub (255, 0, 128, 255);
+        glVertex2f (240.f, 120.f);
+        glVertex2f (240.f, 180.f);
+        glVertex2f (620.f, 180.f);
+        glVertex2f (620.f, 120.f);
+        glEnd ();
+        glDisable (GL_SCISSOR_TEST);
+
         glMatrixMode (GL_PROJECTION);
         glPopMatrix ();
 

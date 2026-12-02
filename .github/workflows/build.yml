@@ -83,10 +83,15 @@ jobs:
       - name: Check screenshot
         if: env.PS2_BIOS_KEY != ''
         run: |
-          # blended yellow quad (50% over black) and the cyan line
+          # blended yellow quad (50% over black), the cyan line, the floor
+          # crossing the near plane, the quad rejected by the alpha test
+          # and the 60x60 scissored square
           python3 ci/check-screenshot.py screenshot.png \
             olive=128,128,0:5000 \
-            cyan=0,245,245:150
+            cyan=0,235,235:150 \
+            floor=255,0,255:5000 \
+            alpha_rejected=255,128,0:0:0 \
+            scissor=255,0,128:2000:12000
 
       - name: Remove BIOS
         if: always() && env.PS2_BIOS_KEY != ''

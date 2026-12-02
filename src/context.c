@@ -50,6 +50,7 @@ PS2GL_Init (PS2GL_Renderer *r)
     /** TODO: implement all the OpenGL Capabilities */
     gl.Caps.Texture2D = 0;
     gl.Caps.Scissor = 0;
+    gl.Caps.AlphaTest = 0;
     gl.Caps.DepthBufferWriteEnable = 1;
     gl.Caps.DepthTest = 0;
     gl.Caps.Blend = 0;
@@ -91,6 +92,9 @@ PS2GL_Init (PS2GL_Renderer *r)
     gl.Draw.PointSize = 1.f;
     gl.Draw.Polygon.FrontMode = GL_FILL;
     gl.Draw.Polygon.BackMode = GL_FILL;
+    gl.Draw.AlphaFunc = GL_ALWAYS;
+    gl.Draw.AlphaRef = 0.f;
+
     gl.Draw.Scissor.X = 0;
     gl.Draw.Scissor.Y = 0;
     gl.Draw.Scissor.Width = 0;
