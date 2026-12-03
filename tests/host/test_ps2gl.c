@@ -133,6 +133,14 @@ int main(){ int fails=0;
  nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
  CHECK(nsprite==1 && sa.Coords[0]==15);
  glLoadIdentity();
+ /* viewport changed between batches is picked up (cached window mapping) */
+ glViewport(0,0,320,224);
+ nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ CHECK(nsprite==1 && sa.Coords[0]==5 && sb.Coords[0]==55);
+ glViewport(0,0,640,448);
+ /* blending changed between batches is picked up (cached render state) */
+ glDisable(GL_BLEND); glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); CHECK(!blend);
+ glEnable(GL_BLEND); glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); CHECK(blend);
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);
  printf(fails?"%d failures\n":"ALL OK\n",fails); return fails;

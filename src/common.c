@@ -43,12 +43,15 @@ PS2GL_SetCapability (GLenum cap, GLboolean value)
         break;
     case GL_SCISSOR_TEST:
         gl.Caps.Scissor = value;
+        gl.Draw.StateSerial++;
         break;
     case GL_DEPTH_TEST:
         gl.Caps.DepthTest = value;
+        gl.Draw.StateSerial++;
         break;
     case GL_BLEND:
         gl.Caps.Blend = value;
+        gl.Draw.StateSerial++;
         break;
     case GL_CULL_FACE:
         gl.Caps.CullFace = value;
@@ -58,6 +61,7 @@ PS2GL_SetCapability (GLenum cap, GLboolean value)
         break;
     case GL_ALPHA_TEST:
         gl.Caps.AlphaTest = value;
+        gl.Draw.StateSerial++;
         break;
 
     /** Accepted but without effect on the GS */
@@ -295,12 +299,14 @@ glScissor (GLint x, GLint y, GLsizei width, GLsizei height)
     gl.Draw.Scissor.Y = y;
     gl.Draw.Scissor.Width = width;
     gl.Draw.Scissor.Height = height;
+    gl.Draw.StateSerial++;
 }
 
 void
 glDepthMask (GLboolean flag)
 {
     gl.Caps.DepthBufferWriteEnable = flag;
+    gl.Draw.StateSerial++;
 }
 
 void
@@ -329,6 +335,7 @@ glDepthFunc (GLenum func)
     case GL_GEQUAL:
     case GL_ALWAYS:
         gl.Draw.CurrentDepthFunc = func;
+        gl.Draw.StateSerial++;
         break;
     default:
         gl.CurrentError = GL_INVALID_ENUM;
@@ -340,6 +347,7 @@ glBlendFunc (GLenum sfactor, GLenum dfactor)
 {
     gl.Draw.BlendSrc = sfactor;
     gl.Draw.BlendDst = dfactor;
+    gl.Draw.StateSerial++;
 }
 
 void
@@ -440,4 +448,5 @@ glAlphaFunc (GLenum func, GLclampf ref)
 
     gl.Draw.AlphaFunc = func;
     gl.Draw.AlphaRef = ref < 0.f ? 0.f : (ref > 1.f ? 1.f : ref);
+    gl.Draw.StateSerial++;
 }

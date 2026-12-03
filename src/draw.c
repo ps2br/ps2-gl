@@ -102,10 +102,18 @@ typedef struct ps2gl_window_map_t
 } PS2GL_WindowMap;
 
 static PS2GL_WindowMap wmap;
+static GLboolean wmapValid;
+static unsigned wmapSerial;
 
 static void
 PS2GL_UpdateWindowMap (void)
 {
+    /** the viewport is part of the state serial */
+    if (wmapValid && wmapSerial == gl.Draw.StateSerial)
+        return;
+    wmapValid = GL_TRUE;
+    wmapSerial = gl.Draw.StateSerial;
+
     float half_w = 0.5f * gl.ViewportWidth;
     float half_h = 0.5f * gl.ViewportHeight;
 
@@ -271,16 +279,12 @@ PS2GL_ActiveTexture (void)
     return gl.Tex.Textures[gl.Tex.BoundTexture].ImplTexture;
 }
 
-/** Face culling of a triangle in window space. Returns GL_FALSE when it is
- *  culled, otherwise the polygon mode to draw it with */
-static GLboolean
-PS2GL_FaceMode (const PS2GL_Vertex *a, const PS2GL_Vertex *b,
-                const PS2GL_Vertex *c, GLenum *polygon_mode)
+/** Face culling from the signed area of a triangle in window space (Y grows
+ *  downwards). Returns GL_FALSE when it is culled, otherwise the polygon mode
+ *  to draw it with */
+static inline GLboolean
+PS2GL_FaceModeFromArea (float area, GLenum *polygon_mode)
 {
-    /** Signed area in window space (Y grows downwards) */
-    float area = (b->Coords[0] - a->Coords[0]) * (c->Coords[1] - a->Coords[1])
-                 - (b->Coords[1] - a->Coords[1]) * (c->Coords[0] - a->Coords[0]);
-
     GLboolean ccw = area < 0.f;
     GLboolean front = (gl.Draw.FrontFace == GL_CW) ? !ccw : ccw;
 
@@ -296,6 +300,23 @@ PS2GL_FaceMode (const PS2GL_Vertex *a, const PS2GL_Vertex *b,
 
     *polygon_mode = front ? gl.Draw.Polygon.FrontMode : gl.Draw.Polygon.BackMode;
     return GL_TRUE;
+}
+
+static inline float
+PS2GL_SignedArea (float ax, float ay, float bx, float by, float cx, float cy)
+{
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+/** Face culling of a triangle in window space */
+static GLboolean
+PS2GL_FaceMode (const PS2GL_Vertex *a, const PS2GL_Vertex *b,
+                const PS2GL_Vertex *c, GLenum *polygon_mode)
+{
+    return PS2GL_FaceModeFromArea (
+        PS2GL_SignedArea (a->Coords[0], a->Coords[1], b->Coords[0],
+                          b->Coords[1], c->Coords[0], c->Coords[1]),
+        polygon_mode);
 }
 
 /** Culling + rasterization of a triangle already in window space */
@@ -483,6 +504,126 @@ PS2GL_DrawLine (PS2GL_XVertex *xa, PS2GL_XVertex *xb)
                            &b.V);
 }
 
+/**
+ * GL_QUADS with an affine Model-View-Projection (2D, orthographic) and no
+ * lighting: the common case of raylib sprites, text and rectangles, drawn
+ * one quad per glBegin/glEnd. Each quad is transformed, checked and sent as
+ * a sprite in one go, without the generic per vertex work. Quads that are
+ * not screen aligned rectangles go through the generic path.
+ */
+static void
+PS2GL_DrawQuadsAffine (const PS2GL_Vertex *v, int n)
+{
+    const mat4x4 *mvp = (const mat4x4 *)&mvpCache.MVP;
+    /** clip x/y/z rows (w is 1) */
+    const float x0 = (*mvp)[0][0], x1 = (*mvp)[1][0], x2 = (*mvp)[2][0],
+                x3 = (*mvp)[3][0];
+    const float y0 = (*mvp)[0][1], y1 = (*mvp)[1][1], y2 = (*mvp)[2][1],
+                y3 = (*mvp)[3][1];
+    const float z0 = (*mvp)[0][2], z1 = (*mvp)[1][2], z2 = (*mvp)[2][2],
+                z3 = (*mvp)[3][2];
+    const float g = PS2GL_GUARD_BAND;
+
+    PS2GL_ImplTexture *texture = PS2GL_ActiveTexture ();
+    const GLboolean flat = gl.Draw.CurrentShadeModel == GL_FLAT;
+
+    for (int i = 0; i + 3 < n; i += 4, v += 4)
+    {
+        float cx[4], cy[4], cz[4];
+        GLboolean inside = GL_TRUE;
+
+        for (int k = 0; k < 4; k++)
+        {
+            float x = v[k].Coords[0], y = v[k].Coords[1], z = v[k].Coords[2];
+            cx[k] = x0 * x + x1 * y + x2 * z + x3;
+            cy[k] = y0 * x + y1 * y + y2 * z + y3;
+            cz[k] = z0 * x + z1 * y + z2 * z + z3;
+            /** same planes as PS2GL_PlaneDistance with w = 1 */
+            if (cz[k] + 1.f < 0.f || 1.f - cz[k] < 0.f || cx[k] + g < 0.f
+                || g - cx[k] < 0.f || cy[k] + g < 0.f || g - cy[k] < 0.f)
+                inside = GL_FALSE;
+        }
+
+        const PS2GL_Vertex *a = &v[0], *b = &v[1], *c = &v[2], *d = &v[3];
+        GLboolean sprite = inside && cz[0] == cz[1] && cz[0] == cz[2]
+                           && cz[0] == cz[3];
+
+        /** a-b vertical (vertical == GL_TRUE) or horizontal, the edges
+         *  alternate around the rectangle */
+        GLboolean vertical = GL_FALSE;
+        if (sprite)
+        {
+            if (cx[0] == cx[1] && cy[1] == cy[2] && cx[2] == cx[3]
+                && cy[3] == cy[0])
+                vertical = GL_TRUE;
+            else if (!(cy[0] == cy[1] && cx[1] == cx[2] && cy[2] == cy[3]
+                       && cx[3] == cx[0]))
+                sprite = GL_FALSE;
+        }
+
+        if (sprite && texture)
+        {
+            /** u must only depend on x and v on y */
+            int s = vertical ? 0 : 1, t = vertical ? 1 : 0;
+            sprite = a->TexCoords[s] == b->TexCoords[s]
+                     && c->TexCoords[s] == d->TexCoords[s]
+                     && b->TexCoords[t] == c->TexCoords[t]
+                     && d->TexCoords[t] == a->TexCoords[t];
+        }
+
+        if (sprite && !flat)
+            sprite = PS2GL_SameColor (a, b) && PS2GL_SameColor (a, c)
+                     && PS2GL_SameColor (a, d);
+
+        if (sprite)
+        {
+            /** window space */
+            float ax = wmap.OffsetX + cx[0] * wmap.ScaleX;
+            float ay = wmap.OffsetY + cy[0] * wmap.ScaleY;
+            float cxw = wmap.OffsetX + cx[2] * wmap.ScaleX;
+            float cyw = wmap.OffsetY + cy[2] * wmap.ScaleY;
+            float bx = wmap.OffsetX + cx[1] * wmap.ScaleX;
+            float by = wmap.OffsetY + cy[1] * wmap.ScaleY;
+
+            GLenum polygon_mode;
+            if (!PS2GL_FaceModeFromArea (
+                    PS2GL_SignedArea (ax, ay, bx, by, cxw, cyw),
+                    &polygon_mode))
+                continue; /** culled */
+
+            if (polygon_mode == GL_FILL)
+            {
+                /** a and c are opposite corners */
+                PS2GL_Vertex tl, br;
+                GLboolean lx = ax <= cxw, ly = ay <= cyw;
+
+                tl.Coords[0] = lx ? ax : cxw;
+                br.Coords[0] = lx ? cxw : ax;
+                tl.Coords[1] = ly ? ay : cyw;
+                br.Coords[1] = ly ? cyw : ay;
+                tl.Coords[2] = br.Coords[2] = 0.5f + 0.5f * cz[0];
+                tl.TexCoords[0] = lx ? a->TexCoords[0] : c->TexCoords[0];
+                br.TexCoords[0] = lx ? c->TexCoords[0] : a->TexCoords[0];
+                tl.TexCoords[1] = ly ? a->TexCoords[1] : c->TexCoords[1];
+                br.TexCoords[1] = ly ? c->TexCoords[1] : a->TexCoords[1];
+                /** OpenGL flat shaded quads use the color of the last vertex */
+                for (int k = 0; k < 4; k++)
+                    br.Color[k] = d->Color[k];
+
+                if (tl.Coords[0] < br.Coords[0] && tl.Coords[1] < br.Coords[1])
+                    gl.Renderer->DrawSprite (gl.Renderer, &tl, &br, texture);
+                continue;
+            }
+        }
+
+        /** generic path */
+        PS2GL_XVertex *q = xverts;
+        PS2GL_TransformVertices (v, q, 4);
+        PS2GL_DrawTriangle (&q[0], &q[1], &q[2]);
+        PS2GL_DrawTriangle (&q[0], &q[2], &q[3]);
+    }
+}
+
 /** Render state last sent to the renderer, only changes are sent */
 typedef struct ps2gl_render_state_t
 {
@@ -501,17 +642,23 @@ typedef struct ps2gl_render_state_t
 
 static PS2GL_RenderState appliedState;
 static GLboolean appliedStateValid;
+static unsigned appliedStateSerial;
 
 void
 PS2GL_InvalidateDrawCaches (void)
 {
     appliedStateValid = GL_FALSE;
+    wmapValid = GL_FALSE;
     mvpCache.Valid = GL_FALSE;
 }
 
 static void
 PS2GL_ApplyRenderState (void)
 {
+    if (appliedStateValid && appliedStateSerial == gl.Draw.StateSerial)
+        return;
+    appliedStateSerial = gl.Draw.StateSerial;
+
     PS2GL_RenderState s;
     memset (&s, 0, sizeof s); /** padding takes part in the memcmp */
 
@@ -567,6 +714,14 @@ glEnd (void)
     PS2GL_ApplyRenderState ();
     PS2GL_UpdateMVP ();
     PS2GL_UpdateWindowMap ();
+
+    if (gl.Draw.CurrentMode == GL_QUADS && mvpCache.Affine
+        && !gl.Caps.Lighting && gl.Renderer->DrawSprite)
+    {
+        PS2GL_DrawQuadsAffine (gl.Draw.Vertices, n);
+        return;
+    }
+
     PS2GL_TransformVertices (gl.Draw.Vertices, xverts, n);
 
     switch (gl.Draw.CurrentMode)

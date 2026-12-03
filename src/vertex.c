@@ -21,7 +21,7 @@
 
 #include "ps2gl/context.h"
 
-static void
+static inline void
 PS2GL_SetVertexState (PS2GL_Vertex *v)
 {
     v->Color[0] = gl.Draw.CurrentColor[0];
@@ -40,7 +40,7 @@ PS2GL_SetVertexState (PS2GL_Vertex *v)
 /** Makes room for a new vertex, flushing independent primitives
  *  (lines, triangles, quads) when the buffer is full.
  *  Returns NULL if the vertex can't be stored. */
-static PS2GL_Vertex *
+static inline PS2GL_Vertex *
 PS2GL_NextVertex (void)
 {
     if (gl.Draw.VertexCount >= PS2GL_DRAW_MAX_VERTICES)
@@ -56,20 +56,8 @@ PS2GL_NextVertex (void)
     return &gl.Draw.Vertices[gl.Draw.VertexCount++];
 }
 
-void
-glVertex2i (GLint x, GLint y)
-{
-    glVertex3f ((GLfloat)x, (GLfloat)y, 0.f);
-}
-
-void
-glVertex2f (GLfloat x, GLfloat y)
-{
-    glVertex3f (x, y, 0.f);
-}
-
-void
-glVertex3f (GLfloat x, GLfloat y, GLfloat z)
+static inline void
+PS2GL_PushVertex (GLfloat x, GLfloat y, GLfloat z)
 {
     PS2GL_Vertex *v = PS2GL_NextVertex ();
     if (!v)
@@ -80,6 +68,24 @@ glVertex3f (GLfloat x, GLfloat y, GLfloat z)
     v->Coords[2] = z;
 
     PS2GL_SetVertexState (v);
+}
+
+void
+glVertex2i (GLint x, GLint y)
+{
+    PS2GL_PushVertex ((GLfloat)x, (GLfloat)y, 0.f);
+}
+
+void
+glVertex2f (GLfloat x, GLfloat y)
+{
+    PS2GL_PushVertex (x, y, 0.f);
+}
+
+void
+glVertex3f (GLfloat x, GLfloat y, GLfloat z)
+{
+    PS2GL_PushVertex (x, y, z);
 }
 
 void

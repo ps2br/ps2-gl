@@ -47,6 +47,10 @@ struct ps2gl_renderer_platform_t
     PS2GL_ImplTexture *BoundTexture;
     /** TEX0/TEX1 last sent to the GS, 0 = unknown */
     u64 Tex0, Tex1;
+    /** what Tex0/Tex1 were computed from */
+    PS2GL_ImplTexture *Tex0Texture;
+    u32 Tex0Vram;
+    u8 Tex0Alpha, Tex0Filter;
 };
 
 static void GSKit_FreePendingTextures (PS2GL_Renderer *self);
@@ -357,6 +361,8 @@ GSKit_FinishImplTextureCreation (PS2GL_Renderer *self,
     gsKit_TexManager_invalidate (self->Platform->Gs, &texture->Gs);
     if (self->Platform->BoundTexture == texture)
         self->Platform->BoundTexture = NULL;
+    /** a new texture may get the same address */
+    self->Platform->Tex0Texture = NULL;
 }
 
 static void *
@@ -372,6 +378,8 @@ GSKit_InvalidateImplTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     gsKit_TexManager_invalidate (self->Platform->Gs, &texture->Gs);
     if (self->Platform->BoundTexture == texture)
         self->Platform->BoundTexture = NULL;
+    /** a new texture may get the same address */
+    self->Platform->Tex0Texture = NULL;
 }
 
 static void
@@ -383,6 +391,8 @@ GSKit_DestroyImplTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     gsKit_TexManager_free (self->Platform->Gs, &texture->Gs);
     if (self->Platform->BoundTexture == texture)
         self->Platform->BoundTexture = NULL;
+    /** a new texture may get the same address */
+    self->Platform->Tex0Texture = NULL;
 
     /** the drawing queued in this frame may still read the image (it runs
      *  in SwapBuffers), so the memory is released after that */
@@ -545,6 +555,16 @@ GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     }
 
     GSTEXTURE *t = &texture->Gs;
+
+    /** nothing changed since the last primitive */
+    if (p->Tex0 && p->Tex0Texture == texture && p->Tex0Vram == t->Vram
+        && p->Tex0Alpha == gs->PrimAlphaEnable && p->Tex0Filter == t->Filter)
+        return;
+    p->Tex0Texture = texture;
+    p->Tex0Vram = t->Vram;
+    p->Tex0Alpha = gs->PrimAlphaEnable;
+    p->Tex0Filter = t->Filter;
+
     u64 tex0 = GS_SETREG_TEX0 (t->Vram / 256, t->TBW, t->PSM, texture->TW,
                                texture->TH, gs->PrimAlphaEnable, 0, 0, 0, 0,
                                0, GS_CLUT_STOREMODE_NOLOAD);

@@ -67,6 +67,10 @@ typedef struct ps2_draw_context_t
     PS2GL_Polygon Polygon;
     PS2GL_Scissor Scissor;
 
+    /** incremented by every change of the render state sent to the
+     *  renderer (scissor, depth, blending, alpha test) and of the viewport */
+    unsigned StateSerial;
+
     /** used for glDrawArrays */
     PS2GL_Array CurrentVertexArray;
     PS2GL_Array_NoSize CurrentNormalArray;
