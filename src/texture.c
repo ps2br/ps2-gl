@@ -47,6 +47,8 @@ glGenTextures (GLsizei n, GLuint *textures)
                 gl.Tex.Textures[id].Used = 1;
                 gl.Tex.Textures[id].MinFilter = GL_NEAREST_MIPMAP_LINEAR;
                 gl.Tex.Textures[id].MagFilter = GL_LINEAR;
+                gl.Tex.Textures[id].WrapS = GL_REPEAT;
+                gl.Tex.Textures[id].WrapT = GL_REPEAT;
                 textures[i] = id;
                 break;
             }
@@ -57,7 +59,7 @@ glGenTextures (GLsizei n, GLuint *textures)
     }
 }
 
-void
+PS2GL_HOT void
 glTexCoord2f (GLfloat u, GLfloat v)
 {
     gl.Tex.CurrentTexCoords[0] = u;
@@ -84,8 +86,13 @@ glDeleteTextures (GLsizei n, const GLuint *textures)
             continue;
 
         PS2GL_Texture *tex = &gl.Tex.Textures[id];
+        /** detached from the framebuffers first: the renderer stops drawing
+         *  into it */
+        if (tex->IsRenderTarget)
+            PS2GL_FramebufferTextureChanged (id, GL_TRUE);
         if (tex->ImplTexture)
             gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
+        free (tex->Palette);
         memset (tex, 0, sizeof *tex);
 
         if (gl.Tex.BoundTexture == id)
@@ -93,7 +100,7 @@ glDeleteTextures (GLsizei n, const GLuint *textures)
     }
 }
 
-void
+PS2GL_HOT void
 glBindTexture (GLenum target, GLuint texture)
 {
     if (target != GL_TEXTURE_2D)
@@ -126,6 +133,19 @@ PS2GL_GLFilterToFilter (GLint filter)
 }
 
 /** Number of components of a client pixel format, 0 if unsupported */
+/** GL_CLAMP and GL_CLAMP_TO_EDGE both clamp to the image: the GS has
+ *  no border color */
+static void
+PS2GL_ApplyTextureWrap (PS2GL_Texture *tex)
+{
+    if (tex->ImplTexture && gl.Renderer->SetImplTextureWrap)
+        gl.Renderer->SetImplTextureWrap (tex->ImplTexture,
+                                         tex->WrapS == GL_CLAMP
+                                             || tex->WrapS == GL_CLAMP_TO_EDGE,
+                                         tex->WrapT == GL_CLAMP
+                                             || tex->WrapT == GL_CLAMP_TO_EDGE);
+}
+
 static int
 PS2GL_FormatComponents (GLenum format)
 {
@@ -190,6 +210,65 @@ PS2GL_ConvertPixels (u8 *dst, const GLubyte *src, GLsizei count,
     }
 }
 
+/**
+ * Lists the different texels of an image into palette (at most 256) and
+ * writes the index of every texel. Returns the number of colors, or -1
+ * when there are more than 256.
+ */
+static int
+PS2GL_BuildPalette (const u32 *texels, size_t count, u32 *palette,
+                    u8 *indices)
+{
+    /** open addressing hash table: color => index + 1 (0 = empty) */
+    enum { SLOTS = 1024 };
+    u32 keys[SLOTS];
+    u16 values[SLOTS];
+    memset (values, 0, sizeof values);
+
+    int colors = 0;
+    u32 last = 0;
+    int last_index = -1;
+
+    for (size_t i = 0; i < count; i++)
+    {
+        u32 c = texels[i];
+
+        /** runs of the same color are common */
+        if (c == last && last_index >= 0)
+        {
+            indices[i] = (u8)last_index;
+            continue;
+        }
+
+        u32 h = (c * 2654435761u) >> 22; /** 10 bits */
+        while (values[h] && keys[h] != c)
+            h = (h + 1) & (SLOTS - 1);
+
+        if (!values[h])
+        {
+            if (colors == 256)
+                return -1;
+            keys[h] = c;
+            values[h] = (u16)(colors + 1);
+            palette[colors++] = c;
+        }
+
+        last = c;
+        last_index = values[h] - 1;
+        indices[i] = (u8)last_index;
+    }
+
+    return colors;
+}
+
+void
+PS2GL_SetAutoPalette (GLboolean enabled)
+{
+    gl.Tex.NoAutoPalette = !enabled;
+}
+
+static GLboolean PS2GL_DepaletteTexture (PS2GL_Texture *tex);
+
 void
 glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
               GLsizei height, GLint border, GLenum format, GLenum type,
@@ -231,35 +310,208 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
 
     PS2GL_Texture *tex = &gl.Tex.Textures[gl.Tex.BoundTexture];
 
+    /** a render target gets a new image: the renderer stops drawing into the
+     *  old one, the framebuffers are pointed to the new one at the end */
+    GLboolean renderTarget = tex->IsRenderTarget;
+    tex->IsRenderTarget = GL_FALSE;
+    tex->IsScreenTexture = GL_FALSE;
+    if (renderTarget && gl.Fb.DrawingToTexture && gl.Renderer->SetRenderTarget)
+        gl.Renderer->SetRenderTarget (gl.Renderer, NULL);
+
     if (tex->ImplTexture)
     {
         gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
         tex->ImplTexture = NULL;
     }
+    free (tex->Palette);
+    tex->Palette = NULL;
+    tex->PaletteBits = 0;
 
     tex->Width = width;
     tex->Height = height;
 
-    /** Everything is stored as RGBA32 on the GS, it keeps the conversion
+    size_t count = (size_t)width * height;
+    u32 *rgba = malloc (count * 4);
+    if (!rgba)
+    {
+        gl.CurrentError = GL_OUT_OF_MEMORY;
+        return;
+    }
+
+    /** Every format is converted to RGBA32 first, it keeps the conversion
      *  simple and allows alpha on every format */
+    if (pixels)
+        PS2GL_ConvertPixels ((u8 *)rgba, pixels, count, format);
+    else
+        memset (rgba, 0, count * 4);
+
+    /** few colors: indices + palette */
+    u8 *indices = NULL;
+    u32 palette[256];
+    int colors = -1;
+
+    if (!gl.Tex.NoAutoPalette && !renderTarget
+        && gl.Renderer->SetImplTexturePalette)
+    {
+        indices = malloc (count);
+        if (indices)
+            colors = PS2GL_BuildPalette (rgba, count, palette, indices);
+    }
+
+    if (colors > 0)
+    {
+        /** T4 packs 2 texels per byte along the rows */
+        tex->PaletteBits = (colors <= 16 && !(width & 1)) ? 4 : 8;
+        tex->Palette = malloc (colors * sizeof (u32));
+        if (!tex->Palette)
+            colors = -1;
+        else
+            memcpy (tex->Palette, palette, colors * sizeof (u32));
+    }
+    if (colors <= 0)
+        tex->PaletteBits = 0;
+
+    PS2GL_TexturePSM psm = tex->PaletteBits == 4   ? PS2GL_PSM_T4
+                           : tex->PaletteBits == 8 ? PS2GL_PSM_T8
+                                                   : PS2GL_PSM_32;
+
     tex->ImplTexture = gl.Renderer->CreateImplTexture (
-        width, height, PS2GL_PSM_32, PS2GL_GLFilterToFilter (tex->MagFilter));
+        width, height, psm, PS2GL_GLFilterToFilter (tex->MagFilter));
+    PS2GL_ApplyTextureWrap (tex);
 
     u8 *mem = gl.Renderer->AllocateImplTextureMem (tex->ImplTexture);
     if (!mem)
     {
         gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
         tex->ImplTexture = NULL;
+        free (tex->Palette);
+        tex->Palette = NULL;
+        tex->PaletteBits = 0;
+        free (indices);
+        free (rgba);
         gl.CurrentError = GL_OUT_OF_MEMORY;
         return;
     }
 
-    if (pixels)
-        PS2GL_ConvertPixels (mem, pixels, width * height, format);
+    if (tex->PaletteBits == 4)
+    {
+        for (size_t i = 0; i < count; i += 2)
+            mem[i / 2] = indices[i] | (indices[i + 1] << 4);
+    }
+    else if (tex->PaletteBits == 8)
+        memcpy (mem, indices, count);
     else
-        memset (mem, 0, gl.Renderer->GetImplTextureSize (tex->ImplTexture));
+        memcpy (mem, rgba, count * 4);
+
+    if (tex->PaletteBits)
+        gl.Renderer->SetImplTexturePalette (tex->ImplTexture, tex->Palette,
+                                            colors);
+
+    free (indices);
+    free (rgba);
 
     gl.Renderer->FinishImplTextureCreation (gl.Renderer, tex->ImplTexture);
+
+    if (renderTarget)
+    {
+        if (!PS2GL_MakeTextureRenderTarget (gl.Tex.BoundTexture))
+            gl.CurrentError = GL_OUT_OF_MEMORY;
+        PS2GL_FramebufferTextureChanged (gl.Tex.BoundTexture, GL_FALSE);
+    }
+}
+
+GLboolean
+PS2GL_MakeTextureRenderTarget (GLuint texture)
+{
+    if (texture == 0 || texture >= PS2GL_TEXTURES_MAX)
+        return GL_FALSE;
+
+    PS2GL_Texture *tex = &gl.Tex.Textures[texture];
+    if (tex->IsRenderTarget)
+        return GL_TRUE;
+    if (!tex->ImplTexture || !gl.Renderer->MakeRenderTarget)
+        return GL_FALSE;
+
+    /** the GS draws RGBA32 */
+    if (tex->PaletteBits && !PS2GL_DepaletteTexture (tex))
+        return GL_FALSE;
+
+    if (!gl.Renderer->MakeRenderTarget (gl.Renderer, tex->ImplTexture))
+        return GL_FALSE;
+
+    tex->IsRenderTarget = GL_TRUE;
+    return GL_TRUE;
+}
+
+void
+glTexImageScreenPS2 (GLenum target)
+{
+    if (target != GL_TEXTURE_2D)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+    if (gl.Tex.BoundTexture == 0 || !gl.Renderer->MakeScreenTexture)
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+
+    /** a 1x1 RGBA32 image, replaced by the screen */
+    static const GLubyte texel[4] = { 0, 0, 0, 0xFF };
+    GLboolean noAutoPalette = gl.Tex.NoAutoPalette;
+    gl.Tex.NoAutoPalette = GL_TRUE;
+    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA,
+                  GL_UNSIGNED_BYTE, texel);
+    gl.Tex.NoAutoPalette = noAutoPalette;
+
+    PS2GL_Texture *tex = &gl.Tex.Textures[gl.Tex.BoundTexture];
+    int width, height;
+    if (!tex->ImplTexture
+        || !gl.Renderer->MakeScreenTexture (gl.Renderer, tex->ImplTexture,
+                                            &width, &height))
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+    tex->Width = width;
+    tex->Height = height;
+    tex->IsScreenTexture = GL_TRUE;
+}
+
+/** Turns a paletted texture back into RGBA32 (before its texels are
+ *  changed with colors that may not be in the palette) */
+static GLboolean
+PS2GL_DepaletteTexture (PS2GL_Texture *tex)
+{
+    size_t count = (size_t)tex->Width * tex->Height;
+    PS2GL_ImplTexture *impl = gl.Renderer->CreateImplTexture (
+        tex->Width, tex->Height, PS2GL_PSM_32,
+        PS2GL_GLFilterToFilter (tex->MagFilter));
+    u32 *dst = gl.Renderer->AllocateImplTextureMem (impl);
+    if (!dst)
+    {
+        gl.Renderer->DestroyImplTexture (gl.Renderer, impl);
+        return GL_FALSE;
+    }
+
+    const u8 *src = gl.Renderer->GetImplTextureMem (tex->ImplTexture);
+    for (size_t i = 0; i < count; i++)
+    {
+        int index = tex->PaletteBits == 4 ? (src[i / 2] >> ((i & 1) * 4)) & 0xF
+                                          : src[i];
+        dst[i] = tex->Palette[index];
+    }
+
+    gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
+    tex->ImplTexture = impl;
+    PS2GL_ApplyTextureWrap (tex);
+    free (tex->Palette);
+    tex->Palette = NULL;
+    tex->PaletteBits = 0;
+
+    gl.Renderer->FinishImplTextureCreation (gl.Renderer, impl);
+    return GL_TRUE;
 }
 
 void
@@ -298,6 +550,19 @@ glTexSubImage2D (GLenum target, GLint level, GLint xoffset, GLint yoffset,
     /** only the base level exists */
     if (level != 0 || !tex->ImplTexture || !pixels || width <= 0 || height <= 0)
         return;
+
+    /** the image of a render target (or the screen) only exists in VRAM */
+    if (tex->IsRenderTarget || tex->IsScreenTexture)
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+
+    if (tex->PaletteBits && !PS2GL_DepaletteTexture (tex))
+    {
+        gl.CurrentError = GL_OUT_OF_MEMORY;
+        return;
+    }
 
     /** the RAM copy is updated and uploaded again on the next draw */
     u8 *mem = gl.Renderer->GetImplTextureMem (tex->ImplTexture);
@@ -345,7 +610,17 @@ glTexParameteri (GLenum target, GLenum pname, GLint param)
         break;
     case GL_TEXTURE_WRAP_S:
     case GL_TEXTURE_WRAP_T:
-        /** TODO: map to the GS CLAMP register, REPEAT is always used */
+        if (param != GL_REPEAT && param != GL_CLAMP
+            && param != GL_CLAMP_TO_EDGE)
+        {
+            gl.CurrentError = GL_INVALID_ENUM;
+            return;
+        }
+        if (pname == GL_TEXTURE_WRAP_S)
+            tex->WrapS = param;
+        else
+            tex->WrapT = param;
+        PS2GL_ApplyTextureWrap (tex);
         break;
     default:
         gl.CurrentError = GL_INVALID_ENUM;

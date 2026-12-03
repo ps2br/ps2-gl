@@ -1,9 +1,10 @@
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include <GL/gl.h>
 #include "ps2gl/context.h"
-struct ps2gl_impl_texture_t { int w,h; void *mem; };
+struct ps2gl_impl_texture_t { int w,h; void *mem; PS2GL_TexturePSM psm; u32 pal[256]; int ncolors; int rt; int wrap; };
 static int ntri, nline, ntex; static PS2GL_Vertex last[3]; static GLboolean blend;
 static GLsizei W(PS2GL_Renderer*r){return 640;} static GLsizei H(PS2GL_Renderer*r){return 448;}
 static void nop(){}
@@ -13,24 +14,34 @@ static void SetBlend(PS2GL_Renderer*r,GLboolean e,GLenum s,GLenum d){blend=e;}
 static void Line(PS2GL_Renderer*r,GLenum m,PS2GL_Vertex*a,PS2GL_Vertex*b){nline++;}
 static void Tri(PS2GL_Renderer*r,GLenum m,PS2GL_Vertex*a,PS2GL_Vertex*b,PS2GL_Vertex*c){ntri++;last[0]=*a;last[1]=*b;last[2]=*c;}
 static void TTri(PS2GL_Renderer*r,GLenum m,PS2GL_Vertex*a,PS2GL_Vertex*b,PS2GL_Vertex*c,PS2GL_ImplTexture*t){ntex++;}
-static PS2GL_ImplTexture*CT(int w,int h,PS2GL_TexturePSM p,PS2GL_TextureFilter f){PS2GL_ImplTexture*t=calloc(1,sizeof*t);t->w=w;t->h=h;return t;}
+static PS2GL_ImplTexture*CT(int w,int h,PS2GL_TexturePSM p,PS2GL_TextureFilter f){PS2GL_ImplTexture*t=calloc(1,sizeof*t);t->w=w;t->h=h;t->psm=p;return t;}
+static void SP(PS2GL_ImplTexture*t,const u32*c,int n){for(int i=0;i<n;i++)t->pal[i]=c[i];t->ncolors=n;}
 static void*AM(PS2GL_ImplTexture*t){return t->mem=malloc(t->w*t->h*4);}
 static u32 GS(PS2GL_ImplTexture*t){return t->w*t->h*4;}
 static void FT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){}
 static void SF(PS2GL_ImplTexture*t,PS2GL_TextureFilter f){}
+static void SW(PS2GL_ImplTexture*t,GLboolean s,GLboolean tt){t->wrap=(s?1:0)|(tt?2:0);}
 static int ndestroy, ninval;
 static void*GM(PS2GL_ImplTexture*t){return t->mem;}
 static void IV(PS2GL_Renderer*r,PS2GL_ImplTexture*t){ninval++;}
 static void DT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){ndestroy++;free(t->mem);free(t);}
+static int nsprite; static PS2GL_Vertex sa, sb; static PS2GL_ImplTexture *stex;
+static void Spr(PS2GL_Renderer*r,PS2GL_Vertex*a,PS2GL_Vertex*b,PS2GL_ImplTexture*t){nsprite++;sa=*a;sb=*b;stex=t;}
+static PS2GL_ImplTexture *rtarget; static int nsettarget;
+static GLboolean MRT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){if(t->psm!=PS2GL_PSM_32)return GL_FALSE;t->rt=1;free(t->mem);t->mem=NULL;return GL_TRUE;}
+static void SRT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){rtarget=t;nsettarget++;}
+static GLboolean MST(PS2GL_Renderer*r,PS2GL_ImplTexture*t,int*w,int*h){free(t->mem);t->mem=NULL;t->w=*w=640;t->h=*h=448;t->rt=2;return GL_TRUE;}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
- PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;
+ PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;r.SetImplTexturePalette=SP;
  PS2GL_Init(&r);
  glViewport(0,0,640,448);
  glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1);
  glMatrixMode(GL_MODELVIEW); glLoadIdentity();
  glClearColor(1,0,0,1);
  CHECK(gl.Draw.CurrentColor[0]==1.f && gl.Draw.CurrentColor[1]==1.f); /* clear color no longer leaks */
+ CHECK(!strcmp((const char*)glGetString(GL_VERSION),"1.1"));
+ CHECK(strstr((const char*)glGetString(GL_EXTENSIONS),"GL_EXT_framebuffer_object")!=NULL);
  /* raylib-like DrawRectangle(10,20,100,50) as CCW quad */
  glEnable(GL_BLEND);
  glBegin(GL_QUADS); glColor4ub(255,0,0,255);
@@ -48,7 +59,9 @@ int main(){ int fails=0;
  glDisable(GL_CULL_FACE);
  /* lines */
  glBegin(GL_LINES); glVertex2f(0,0); glVertex2f(5,5); glVertex2f(1,1); glVertex2f(2,2); glEnd(); CHECK(nline==2);
- /* textures: parameters before image must not crash, RGBA alpha converted */
+ /* textures: parameters before image must not crash, RGBA alpha converted
+    (RGBA32 storage, palettes are tested below) */
+ PS2GL_SetAutoPalette(GL_FALSE);
  GLuint t; glGenTextures(1,&t); CHECK(t==1); glBindTexture(GL_TEXTURE_2D,t);
  glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
  unsigned char px[8]={1,2,3,255, 4,5,6,0};
@@ -62,6 +75,7 @@ int main(){ int fails=0;
  glTexSubImage2D(GL_TEXTURE_2D,0,1,0,1,1,GL_RGB,GL_UNSIGNED_BYTE,sub);
  CHECK(glGetError()==GL_NO_ERROR); CHECK(m[4]==9 && m[5]==8 && m[6]==7 && m[7]==0x80 && m[0]==1); CHECK(ninval==1);
  glTexSubImage2D(GL_TEXTURE_2D,0,1,0,2,1,GL_RGB,GL_UNSIGNED_BYTE,sub); CHECK(glGetError()==GL_INVALID_VALUE);
+ PS2GL_SetAutoPalette(GL_TRUE);
  /* re-specifying and deleting release the renderer texture */
  ndestroy=0; glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,1,0,GL_RGBA,GL_UNSIGNED_BYTE,px); CHECK(ndestroy==1);
  glDeleteTextures(1,&t); CHECK(!gl.Tex.Textures[t].Used); CHECK(ndestroy==2);
@@ -93,6 +107,175 @@ int main(){ int fails=0;
  glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,1,-5); glEnd();
  CHECK(atest && afunc==GL_GREATER && fabsf(aref-0.5f)<1e-6);
  glAlphaFunc(0x1234,0.f); CHECK(glGetError()==GL_INVALID_ENUM); glDisable(GL_ALPHA_TEST);
+ /* sprites: axis aligned quads become one sprite when the renderer has DrawSprite */
+ r.DrawSprite=Spr;
+ glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1);
+ glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+ ntri=nsprite=0; glBegin(GL_QUADS); glColor4ub(0,255,0,255);
+ glVertex2f(110,70); glVertex2f(110,20); glVertex2f(10,20); glVertex2f(10,70); glEnd();
+ CHECK(nsprite==1 && ntri==0 && stex==NULL);
+ CHECK(sa.Coords[0]==10 && sa.Coords[1]==20 && sb.Coords[0]==110 && sb.Coords[1]==70);
+ CHECK(sb.Color[1]==1.f && sb.Color[0]==0.f);
+ /* textured, flipped horizontally: u goes from 1 at the left to 0 at the right */
+ { GLuint t; GLubyte px[16]={0}; glGenTextures(1,&t); glBindTexture(GL_TEXTURE_2D,t);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,px); glEnable(GL_TEXTURE_2D);
+   nsprite=ntex=0; glBegin(GL_QUADS);
+   glTexCoord2f(1,0); glVertex2f(10,20); glTexCoord2f(1,1); glVertex2f(10,70);
+   glTexCoord2f(0,1); glVertex2f(110,70); glTexCoord2f(0,0); glVertex2f(110,20); glEnd();
+   CHECK(nsprite==1 && ntex==0 && stex!=NULL);
+   CHECK(sa.TexCoords[0]==1 && sa.TexCoords[1]==0 && sb.TexCoords[0]==0 && sb.TexCoords[1]==1);
+   /* rotated texture mapping can't be a sprite */
+   nsprite=ntex=0; glBegin(GL_QUADS);
+   glTexCoord2f(0,0); glVertex2f(10,20); glTexCoord2f(1,0); glVertex2f(10,70);
+   glTexCoord2f(1,1); glVertex2f(110,70); glTexCoord2f(0,1); glVertex2f(110,20); glEnd();
+   CHECK(nsprite==0 && ntex==2);
+   glDisable(GL_TEXTURE_2D); glDeleteTextures(1,&t); }
+ /* rotated quad, different vertex colors and culled quads */
+ nsprite=ntri=0; glBegin(GL_QUADS); glVertex2f(60,10); glVertex2f(10,60); glVertex2f(60,110); glVertex2f(110,60); glEnd();
+ CHECK(nsprite==0 && ntri==2);
+ nsprite=ntri=0; glBegin(GL_QUADS); glColor4ub(255,0,0,255); glVertex2f(10,20); glVertex2f(10,70);
+ glColor4ub(0,0,255,255); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ CHECK(nsprite==0 && ntri==2);
+ glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+ nsprite=ntri=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(110,20); glVertex2f(110,70); glVertex2f(10,70); glEnd();
+ CHECK(nsprite==0 && ntri==0);
+ glDisable(GL_CULL_FACE);
+ /* matrices changed between batches are picked up */
+ glTranslatef(5,0,0);
+ nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ CHECK(nsprite==1 && sa.Coords[0]==15);
+ glLoadIdentity();
+ /* viewport changed between batches is picked up (cached window mapping) */
+ glViewport(0,0,320,224);
+ nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ CHECK(nsprite==1 && sa.Coords[0]==5 && sb.Coords[0]==55);
+ glViewport(0,0,640,448);
+ /* blending changed between batches is picked up (cached render state) */
+ glDisable(GL_BLEND); glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); CHECK(!blend);
+ glEnable(GL_BLEND); glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); CHECK(blend);
+ /* automatic palettes: <= 16 colors => T4, <= 256 => T8, more => RGBA32 */
+ { GLuint t; glGenTextures(1,&t); glBindTexture(GL_TEXTURE_2D,t);
+   static GLubyte img[64*64*4];
+   for(int i=0;i<64*64;i++){ img[i*4]=(i%3)*100; img[i*4+1]=0; img[i*4+2]=255; img[i*4+3]=(i%2)?255:0; }
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,img);
+   PS2GL_ImplTexture *it=gl.Tex.Textures[t].ImplTexture;
+   CHECK(it->psm==PS2GL_PSM_T4 && it->ncolors==6 && gl.Tex.Textures[t].PaletteBits==4);
+   /* texel 1: color 100,0,255 alpha 0x80 */
+   { u8 *m=it->mem; int idx=(m[0]>>4)&0xF; u8 *c=(u8*)&it->pal[idx]; CHECK(c[0]==100 && c[2]==255 && c[3]==0x80); }
+   for(int i=0;i<64*64;i++) img[i*4]=i%200;
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,img);
+   it=gl.Tex.Textures[t].ImplTexture; CHECK(it->psm==PS2GL_PSM_T8 && it->ncolors==200);
+   for(int i=0;i<64*64;i++) img[i*4+1]=i%255;
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,img);
+   it=gl.Tex.Textures[t].ImplTexture; CHECK(it->psm==PS2GL_PSM_32 && gl.Tex.Textures[t].Palette==NULL);
+   /* sub image on a paletted texture turns it into RGBA32 with the same texels */
+   for(int i=0;i<64*64;i++){ img[i*4]=0; img[i*4+1]=0; img[i*4+2]=(i&1)?255:0; img[i*4+3]=255; }
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,img);
+   CHECK(gl.Tex.Textures[t].ImplTexture->psm==PS2GL_PSM_T4);
+   GLubyte red[4]={255,0,0,255}; glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,red);
+   it=gl.Tex.Textures[t].ImplTexture; CHECK(it->psm==PS2GL_PSM_32 && gl.Tex.Textures[t].PaletteBits==0);
+   { u8 *m=it->mem; CHECK(m[0]==255 && m[2]==0 && m[4+2]==255 && m[4+3]==0x80 && m[8+2]==0); }
+   /* disabled */
+   PS2GL_SetAutoPalette(GL_FALSE);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,img);
+   CHECK(gl.Tex.Textures[t].ImplTexture->psm==PS2GL_PSM_32);
+   PS2GL_SetAutoPalette(GL_TRUE);
+   glDeleteTextures(1,&t); }
+ { /* render to texture (EXT framebuffer objects) */
+   r.MakeRenderTarget=MRT; r.SetRenderTarget=SRT;
+   glViewport(0,0,640,448); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+   GLuint tex; glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,320,240,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+   CHECK(gl.Tex.Textures[tex].PaletteBits==4); /* an empty image has one color */
+   GLuint fb; glGenFramebuffersEXT(1,&fb); CHECK(fb==1); glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,fb);
+   CHECK(glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)==GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT_EXT);
+   CHECK(rtarget==NULL && !gl.Fb.DrawingToTexture);
+   GLuint rb; glGenRenderbuffersEXT(1,&rb); glBindRenderbufferEXT(GL_RENDERBUFFER_EXT,rb);
+   glRenderbufferStorageEXT(GL_RENDERBUFFER_EXT,GL_DEPTH_COMPONENT24,320,240);
+   glFramebufferRenderbufferEXT(GL_FRAMEBUFFER_EXT,GL_DEPTH_ATTACHMENT_EXT,GL_RENDERBUFFER_EXT,rb);
+   glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_TEXTURE_2D,tex,0);
+   PS2GL_ImplTexture *rt=gl.Tex.Textures[tex].ImplTexture;
+   CHECK(glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)==GL_FRAMEBUFFER_COMPLETE_EXT);
+   CHECK(rt->psm==PS2GL_PSM_32 && rt->rt && rtarget==rt && gl.Fb.DrawingToTexture);
+   CHECK(gl.Tex.Textures[tex].IsRenderTarget && gl.Fb.Framebuffers[fb].DepthRenderbuffer==rb);
+   { GLint v=0; glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT,&v); CHECK(v==(GLint)fb);
+     glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT,GL_DEPTH_ATTACHMENT_EXT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_EXT,&v); CHECK(v==GL_RENDERBUFFER_EXT);
+     glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT,GL_DEPTH_ATTACHMENT_EXT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT,&v); CHECK(v==(GLint)rb);
+     glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_EXT,&v); CHECK(v==GL_TEXTURE); }
+   /* raylib BeginTextureMode: viewport and top-left ortho of the texture size */
+   glViewport(0,0,320,240); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,320,240,0,-1,1); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+   glDisable(GL_TEXTURE_2D); nsprite=0;
+   glBegin(GL_QUADS); glVertex2f(10,0); glVertex2f(10,20); glVertex2f(50,20); glVertex2f(50,0); glEnd();
+   /* like OpenGL, the top of the image is at the end of the texture */
+   CHECK(nsprite==1 && fabsf(sa.Coords[0]-10)<1e-3 && fabsf(sa.Coords[1]-220)<1e-3 && fabsf(sb.Coords[1]-240)<1e-3);
+   /* counter clockwise triangles stay front facing */
+   glEnable(GL_CULL_FACE); ntri=0;
+   glBegin(GL_TRIANGLES); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glEnd(); CHECK(ntri==1);
+   glBegin(GL_TRIANGLES); glVertex2f(10,20); glVertex2f(110,70); glVertex2f(10,70); glEnd(); CHECK(ntri==1);
+   glDisable(GL_CULL_FACE);
+   /* the image only exists in VRAM */
+   GLubyte px1[4]={1,2,3,4}; glGetError();
+   glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px1); CHECK(glGetError()==GL_INVALID_OPERATION);
+   glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,0); CHECK(rtarget==NULL && !gl.Fb.DrawingToTexture);
+   CHECK(glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)==GL_FRAMEBUFFER_COMPLETE_EXT);
+   /* a new image keeps the texture a render target */
+   glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,fb); CHECK(rtarget==rt);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,64,32,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+   rt=gl.Tex.Textures[tex].ImplTexture; CHECK(rt->rt && rt->psm==PS2GL_PSM_32 && rtarget==rt);
+   /* deleting the texture detaches it */
+   glDeleteTextures(1,&tex); CHECK(rtarget==NULL && gl.Fb.Framebuffers[fb].ColorTexture==0 && !gl.Fb.DrawingToTexture);
+   CHECK(glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)==GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT_EXT);
+   glDeleteFramebuffersEXT(1,&fb); CHECK(gl.Fb.BoundFramebuffer==0 && !glIsFramebufferEXT(fb));
+   glDeleteRenderbuffersEXT(1,&rb);
+   /* without renderer support the framebuffer is unsupported */
+   r.MakeRenderTarget=NULL; r.SetRenderTarget=NULL;
+   glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,8,8,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+   glGenFramebuffersEXT(1,&fb); glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,fb); glGetError();
+   glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_TEXTURE_2D,tex,0);
+   CHECK(glGetError()==GL_OUT_OF_MEMORY);
+   CHECK(glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)!=GL_FRAMEBUFFER_COMPLETE_EXT);
+   glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,0); glDeleteFramebuffersEXT(1,&fb); glDeleteTextures(1,&tex);
+   glViewport(0,0,640,448);
+ }
+ { /* GL_PS2_draw_bounds and GL_PS2_screen_texture */
+   glViewport(0,0,640,448); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+   GLint rc[4]={1,1,1,1};
+   void *spr=r.DrawSprite, *tri=r.DrawFilledTriangle;
+   glBeginBoundsPS2(); CHECK(r.DrawSprite!=spr && r.DrawFilledTriangle!=tri);
+   CHECK(!glEndBoundsPS2(rc) && rc[2]==0); /* nothing drawn */
+   CHECK((void*)r.DrawSprite==spr && (void*)r.DrawFilledTriangle==tri);
+   int n0=nsprite, t0=ntri;
+   glBeginBoundsPS2();
+   glBegin(GL_QUADS); glVertex2f(100,50); glVertex2f(100,80); glVertex2f(300,80); glVertex2f(300,50); glEnd();
+   glBegin(GL_TRIANGLES); glVertex2f(10.5f,200); glVertex2f(50,400); glVertex2f(20,300); glEnd();
+   CHECK(glEndBoundsPS2(rc)); CHECK(nsprite==n0+1 && ntri==t0+1); /* still drawn */
+   CHECK(rc[0]==10 && rc[1]==50 && rc[2]>=290 && rc[2]<=291 && rc[3]>=350 && rc[3]<=351); /* float rounding */
+   glBeginBoundsPS2(); /* clamped to the buffer */
+   glBegin(GL_QUADS); glVertex2f(-20,-20); glVertex2f(-20,900); glVertex2f(900,900); glVertex2f(900,-20); glEnd();
+   CHECK(glEndBoundsPS2(rc) && rc[0]==0 && rc[1]==0 && rc[2]==640 && rc[3]==448);
+   glGetError(); CHECK(!glEndBoundsPS2(rc) && glGetError()==GL_INVALID_OPERATION);
+   CHECK(strstr((const char*)glGetString(GL_EXTENSIONS),"GL_PS2_draw_bounds")!=NULL);
+   /* screen texture */
+   GLuint tex; glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+   glGetError(); glTexImageScreenPS2(GL_TEXTURE_2D); CHECK(glGetError()==GL_INVALID_OPERATION); /* no renderer support */
+   r.MakeScreenTexture=MST; glTexImageScreenPS2(GL_TEXTURE_2D); CHECK(glGetError()==GL_NO_ERROR);
+   PS2GL_Texture *st=&gl.Tex.Textures[tex];
+   CHECK(st->IsScreenTexture && st->Width==640 && st->Height==448 && st->PaletteBits==0 && st->ImplTexture->rt==2);
+   GLubyte px[4]={0}; glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px); CHECK(glGetError()==GL_INVALID_OPERATION);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL); CHECK(!st->IsScreenTexture);
+   glDeleteTextures(1,&tex); r.MakeScreenTexture=NULL;
+   /* wrap: set before and after the image, no hook = no crash */
+   glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+   glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE); CHECK(glGetError()==GL_NO_ERROR);
+   r.SetImplTextureWrap=SW;
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+   PS2GL_Texture *wt=&gl.Tex.Textures[tex]; CHECK(wt->ImplTexture->wrap==1);
+   glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP); CHECK(wt->ImplTexture->wrap==3);
+   glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT); CHECK(wt->ImplTexture->wrap==2);
+   glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x1234); CHECK(glGetError()==GL_INVALID_ENUM && wt->ImplTexture->wrap==2);
+   glDeleteTextures(1,&tex); r.SetImplTextureWrap=NULL;
+ }
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);
  printf(fails?"%d failures\n":"ALL OK\n",fails); return fails;

@@ -10,9 +10,19 @@ jobs:
     container: ps2dev/ps2dev:latest
     steps:
       - name: Install build dependencies
-        run: apk add --no-cache build-base cmake
+        run: apk add --no-cache build-base cmake git pkgconf
 
       - uses: actions/checkout@v4
+
+      # ps2-gs (gsKit fork): same branch name when it exists there, default
+      # branch otherwise; installed over the gsKit of the image
+      - name: Build ps2-gs
+        run: |
+          BRANCH="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          git clone --depth 1 -b "$BRANCH" https://github.com/ps2br/ps2-gs ../ps2-gs 2>/dev/null \
+            || git clone --depth 1 https://github.com/ps2br/ps2-gs ../ps2-gs
+          git -C ../ps2-gs log --oneline -1
+          make -C ../ps2-gs install >/dev/null
 
       - name: Build library and sample
         run: |

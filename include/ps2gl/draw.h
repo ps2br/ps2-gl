@@ -41,7 +41,8 @@ typedef struct ps2_scissor
 
 typedef struct ps2_draw_context_t
 {
-    PS2GL_Vertex Vertices[PS2GL_DRAW_MAX_VERTICES];
+    /** 16 byte aligned: the VU0 reads the vertices as quadwords */
+    PS2GL_Vertex Vertices[PS2GL_DRAW_MAX_VERTICES] __attribute__ ((aligned (16)));
     int VertexCount;
 
     PS2GL_Color CurrentColor;
@@ -67,10 +68,18 @@ typedef struct ps2_draw_context_t
     PS2GL_Polygon Polygon;
     PS2GL_Scissor Scissor;
 
+    /** incremented by every change of the render state sent to the
+     *  renderer (scissor, depth, blending, alpha test) and of the viewport */
+    unsigned StateSerial;
+
     /** used for glDrawArrays */
     PS2GL_Array CurrentVertexArray;
     PS2GL_Array_NoSize CurrentNormalArray;
     PS2GL_Array CurrentColorArray;
 } PS2GL_DrawContext;
+
+/** Forgets the render state and matrices cached by glEnd, they are sent
+ *  to the renderer again on the next draw */
+void PS2GL_InvalidateDrawCaches (void);
 
 #endif

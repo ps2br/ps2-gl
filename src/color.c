@@ -39,13 +39,24 @@ glColor4f (GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
     gl.Draw.CurrentColor[3] = alpha;
 }
 
-void
+PS2GL_HOT void
 glColor4ub (GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha)
 {
-    gl.Draw.CurrentColor[0] = red / 255.f;
-    gl.Draw.CurrentColor[1] = green / 255.f;
-    gl.Draw.CurrentColor[2] = blue / 255.f;
-    gl.Draw.CurrentColor[3] = alpha / 255.f;
+    /** i / 255.f computed once: the same values as the division, which is
+     *  slow on the EE */
+    static GLfloat table[256];
+    static GLboolean ready;
+    if (!ready)
+    {
+        for (int i = 0; i < 256; i++)
+            table[i] = i / 255.f;
+        ready = GL_TRUE;
+    }
+
+    gl.Draw.CurrentColor[0] = table[red];
+    gl.Draw.CurrentColor[1] = table[green];
+    gl.Draw.CurrentColor[2] = table[blue];
+    gl.Draw.CurrentColor[3] = table[alpha];
 }
 
 void

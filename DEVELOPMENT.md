@@ -1,0 +1,147 @@
+# ps2-gl development notes
+
+This file is the working log of the ps2-gl work: what is being built, why, how
+it works on the GS, what was measured and what comes next. `README.md` is the
+user documentation; this file is for whoever continues the work.
+
+## Context
+
+ps2-gl is an OpenGL 1.1 subset for the PlayStation 2, written on top of
+[gsKit](https://github.com/ps2dev/gsKit). Its first user is the raylib port
+(`PLATFORM_PLAYSTATION2`), which runs raylib's OpenGL 1.1 backend (`GRAPHICS_API_OPENGL_11`)
+on it. A game written with raylib for desktop/Android/consoles should build for
+the PS2 without PS2-only code, so missing features are added to ps2-gl (or as GL
+extensions) and not as PS2 functions in the game API.
+
+Related repositories (organization `ps2br`):
+
+| Repository | Role |
+|---|---|
+| `ps2-gl` | this library |
+| `ps2-gs` | fork of gsKit, drop-in replacement that only adds functions (VRAM reservation) |
+| `ps2-raylib` | raylib with `PLATFORM_PLAYSTATION2` and the PS2 samples |
+| `ps2-kit` | toolchain / CMake support |
+
+## Architecture
+
+```
+GL calls (src/*.c)            state machine: matrices, client arrays, texture objects,
+                              framebuffers, clipping, error codes
+      |
+PS2GL_Renderer (render.h)     function table: draw line/triangle/sprite, textures,
+                              render targets, state (blend, depth, alpha test, scissor)
+      |
+gsKit renderer (render.c)     GIF packets written into the gsKit drawing queue
+```
+
+The renderer table is the only place that talks to the GS. It keeps the host tests
+possible: `tests/host` runs the GL state machine against a mock renderer on the PC.
+
+## Work done
+
+### Drawing (raylib requirements)
+- All primitives raylib uses: triangles, strips, fans, quads, quad strips,
+  polygons, lines, line strips. Blending, depth test/func, alpha test, scissor,
+  `glGetIntegerv`/`glGetFloatv`/`glIsEnabled`, `glReadPixels`/`glGetTexImage` stubs.
+- Clipping in clip space (Sutherland-Hodgman) against the near/far planes and a
+  guard band 4x the viewport: geometry crossing the camera is cut instead of
+  dropped, and big triangles stay in the GS coordinate range (0..4095). The GS
+  scissor clips the rest per pixel.
+
+### Performance
+- Primitives go straight into the gsKit queue as GIF packets (no per-vertex
+  gsKit calls).
+- Axis-aligned screen rectangles (2D sprites, text, rectangles) become one GS
+  SPRITE instead of two triangles, with a direct path for 2D quads.
+- State serials: the window mapping, MVP matrix and GS state are recomputed or
+  resent only when something changed. TEX0/TEX1/CLAMP are cached per texture.
+- 3D vertices are transformed on the VU0 in macro mode (matrix product, VCLIP
+  clip flags, perspective divide).
+- The per-primitive functions are grouped together so they stay in the EE
+  instruction cache (8 KB) during a frame.
+
+Numbers from the raylib benchmark on PCSX2 (EE time per frame, all at 60 FPS):
+1000 sprites ~7.7 ms, 150 cubes ~6.3 ms, 40 lines of text ~11.7 ms.
+PCSX2 timing is close to, not the same as, a real console.
+
+### Textures
+- Textures live in RAM and are uploaded by the gsKit texture manager when drawn,
+  so they don't all need to fit in VRAM. `glDeleteTextures` releases the VRAM at
+  once and the RAM after the frame is drawn (the queue may still read it).
+- Automatic palettes: images with <= 16 colors are stored as 4-bit, <= 256 colors
+  as 8-bit CLUT textures (no color lost). Fonts and pixel art use 4-8x less VRAM.
+  `glTexSubImage2D` turns such a texture back into 32 bits.
+  `PS2GL_SetAutoPalette(GL_FALSE)` disables it.
+- Wrap modes: `GL_REPEAT`, `GL_CLAMP`, `GL_CLAMP_TO_EDGE` (GS CLAMP register,
+  REGION_CLAMP to the image). The GS texture is a power of 2: without clamping,
+  linear filtering of a 100x60 image reads the unused texels up to 128x64.
+- Sprite texture coordinates stop just inside the last texel (`UMax = w*16 - 1`),
+  so a coordinate of exactly 1.0 never reads the row/column after the image.
+
+### Render to texture (`GL_EXT_framebuffer_object`)
+- Framebuffers, color texture attachment, depth renderbuffers, status queries.
+- The color texture is reserved in VRAM while attached (never evicted).
+- Depth: the screen Z buffer is reused when the target is not bigger than the
+  screen, otherwise the target gets its own.
+- 16-bit fallback: when a target doesn't fit at 32 bits it becomes CT16 (dithered,
+  `GS_PSMZ_16` depth, ZMax 0xFFFF). A 640x448 target takes 560 KB.
+- `glDepthMask` is real: ZMSK follows `GL_DEPTH_TEST` and the depth mask, like
+  OpenGL (gsKit only reads its Z setting at init, so ps2-gl writes ZBUF itself).
+- With ps2-gs (`GSKIT_TEXMANAGER_RESERVE`), VRAM is reserved through
+  `gsKit_TexManager_reserve`, page aligned, and only the textures in the way are
+  uploaded again. With the stock gsKit every texture is uploaded again when a
+  target is created. A failed reservation may still have evicted textures, so
+  the cached texture state is invalidated either way.
+
+### PS2 extensions (`<ps2gl/ps2ext.h>`)
+Listed in `GL_EXTENSIONS`, used by raylib to run its shaders as GS effects:
+- `GL_PS2_screen_texture`: `glTexImageScreenPS2` makes the bound texture the
+  screen buffer being drawn (no copy). It follows the double buffer.
+- `GL_PS2_draw_bounds`: `glBeginBoundsPS2` / `glEndBoundsPS2` return the pixel
+  rectangle covered by what was drawn in between. It swaps the renderer draw
+  functions for tracking wrappers only while active: zero cost otherwise.
+
+raylib builds bloom, blur and pixelizer from these plus render targets and
+additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
+
+## GS facts learned the hard way
+
+- **Texture sampling position**: the GS samples near the top-left corner of the
+  pixel, not its center. A bilinear 1:1 copy moved the image ~0.25 px right/down
+  and blurred it; after a few passes it drifts visibly. Measured on PCSX2 (native
+  640x448 capture of 1-pixel lines): moving the texture coordinates by
+  3/4 of a destination pixel (`u += 0.75 * srcWidth / dstWidth`) makes 1:1
+  copies exact and keeps 2x down/up scaling centered. To confirm on hardware.
+- **Downsampling**: one bilinear sample at the corner of 4 texels is their exact
+  average, so reduce 2x per pass. A single 4x pass skips 3/4 of the pixels.
+- **Texture coordinates are clamped per vertex** in the sprite path: offsetting a
+  whole quad's coordinates past the image stretches it instead of moving it.
+- **TEXA** is (0, 0, 0x80): CT24 textures read alpha 0.
+- **VRAM budget**: CT24 + Z32 double buffered at 640x448 leaves ~736 KB. A
+  full-screen CT32 target (1.12 MB) doesn't fit, a CT16 one (573 KB) does.
+  Pages: CT32 64x32, CT16/Z16 64x64. A CT16 frame needs a 16-bit Z buffer.
+- **ZBUF**: gsKit applies `ZBuffering` only at init; changing it later needs the
+  ZBUF register written directly.
+
+## Testing
+
+- Host tests: `PS2SDK=... sh tests/host/run.sh` builds every `src/*.c` except
+  `render.c` against a mock renderer (state machine, textures, palettes,
+  framebuffers, extensions, wrap modes).
+- CI (`.github/workflows/build.yml`): builds ps2-gs from the same branch (or its
+  default), the library and the sample in the ps2dev container, then runs the
+  sample on PCSX2 (software renderer) and checks pixel colors of the screenshot
+  (`ci/check-screenshot.py`). The BIOS is stored encrypted; the job is skipped
+  without the key.
+- Real hardware is checked by hand (OPL apps folder), PCSX2 is not cycle exact.
+
+## Known gaps / next steps
+
+- `GL_POINTS` (needed by `DrawPixel` and some particles).
+- Blend modes in raylib: `rlSetBlendMode` is a no-op with the OpenGL 1.1 backend,
+  but `glBlendFunc` works in ps2-gl, so the PS2 path only needs to call it.
+- Color effects (grayscale, sepia, tint) for shaders: possible with the CLUT
+  channel trick (read the frame as an 8-bit indexed texture).
+- `glReadPixels` for real (`TakeScreenshot()`).
+- VU1 rendering for heavy 3D scenes, decided after the real hardware numbers.
+- Confirm the 3/4 pixel sampling offset on a real console.

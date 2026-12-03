@@ -24,7 +24,7 @@
 #include <debug.h>
 #include <string.h>
 
-void
+PS2GL_HOT void
 glNormal3f (GLfloat nx, GLfloat ny, GLfloat nz)
 {
     gl.Draw.CurrentNormal[0] = nx;
@@ -33,7 +33,7 @@ glNormal3f (GLfloat nx, GLfloat ny, GLfloat nz)
 }
 
 /** Stores an OpenGL capability, unknown ones set GL_INVALID_ENUM */
-static void
+PS2GL_HOT static void
 PS2GL_SetCapability (GLenum cap, GLboolean value)
 {
     switch (cap)
@@ -43,12 +43,15 @@ PS2GL_SetCapability (GLenum cap, GLboolean value)
         break;
     case GL_SCISSOR_TEST:
         gl.Caps.Scissor = value;
+        gl.Draw.StateSerial++;
         break;
     case GL_DEPTH_TEST:
         gl.Caps.DepthTest = value;
+        gl.Draw.StateSerial++;
         break;
     case GL_BLEND:
         gl.Caps.Blend = value;
+        gl.Draw.StateSerial++;
         break;
     case GL_CULL_FACE:
         gl.Caps.CullFace = value;
@@ -58,6 +61,7 @@ PS2GL_SetCapability (GLenum cap, GLboolean value)
         break;
     case GL_ALPHA_TEST:
         gl.Caps.AlphaTest = value;
+        gl.Draw.StateSerial++;
         break;
 
     /** Accepted but without effect on the GS */
@@ -86,14 +90,14 @@ PS2GL_SetCapability (GLenum cap, GLboolean value)
 }
 
 /** TODO: implement all the OpenGL Capabilities */
-void
+PS2GL_HOT void
 glEnable (GLenum cap)
 {
     PS2GL_SetCapability (cap, GL_TRUE);
 }
 
 /** TODO: implement all the OpenGL Capabilities */
-void
+PS2GL_HOT void
 glDisable (GLenum cap)
 {
     PS2GL_SetCapability (cap, GL_FALSE);
@@ -181,6 +185,9 @@ glGetString (GLenum name)
         return (const GLubyte *)"1.1";
     case GL_RENDERER:
         return (const GLubyte *)"PS2-gsKit";
+    case GL_EXTENSIONS:
+        return (const GLubyte *)"GL_EXT_framebuffer_object "
+                                "GL_PS2_screen_texture GL_PS2_draw_bounds";
     }
     gl.CurrentError = GL_INVALID_ENUM;
     return NULL;
@@ -262,6 +269,38 @@ glGetFloatv (GLenum pname, GLfloat *params)
 }
 
 void
+glGetIntegerv (GLenum pname, GLint *params)
+{
+    if (!params)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+
+    switch (pname)
+    {
+    case GL_VIEWPORT:
+        params[0] = gl.ViewportX;
+        params[1] = gl.ViewportY;
+        params[2] = gl.ViewportWidth;
+        params[3] = gl.ViewportHeight;
+        break;
+    case GL_MAX_TEXTURE_SIZE:
+        *params = 1024;
+        break;
+    case GL_TEXTURE_BINDING_2D:
+        *params = (GLint)gl.Tex.BoundTexture;
+        break;
+    case GL_FRAMEBUFFER_BINDING_EXT:
+        *params = (GLint)gl.Fb.BoundFramebuffer;
+        break;
+    default:
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+}
+
+void
 glPolygonMode (GLenum face, GLenum mode)
 {
     if (mode != GL_POINT && mode != GL_LINE && mode != GL_FILL)
@@ -295,12 +334,14 @@ glScissor (GLint x, GLint y, GLsizei width, GLsizei height)
     gl.Draw.Scissor.Y = y;
     gl.Draw.Scissor.Width = width;
     gl.Draw.Scissor.Height = height;
+    gl.Draw.StateSerial++;
 }
 
 void
 glDepthMask (GLboolean flag)
 {
     gl.Caps.DepthBufferWriteEnable = flag;
+    gl.Draw.StateSerial++;
 }
 
 void
@@ -329,6 +370,7 @@ glDepthFunc (GLenum func)
     case GL_GEQUAL:
     case GL_ALWAYS:
         gl.Draw.CurrentDepthFunc = func;
+        gl.Draw.StateSerial++;
         break;
     default:
         gl.CurrentError = GL_INVALID_ENUM;
@@ -340,6 +382,7 @@ glBlendFunc (GLenum sfactor, GLenum dfactor)
 {
     gl.Draw.BlendSrc = sfactor;
     gl.Draw.BlendDst = dfactor;
+    gl.Draw.StateSerial++;
 }
 
 void
@@ -440,4 +483,5 @@ glAlphaFunc (GLenum func, GLclampf ref)
 
     gl.Draw.AlphaFunc = func;
     gl.Draw.AlphaRef = ref < 0.f ? 0.f : (ref > 1.f ? 1.f : ref);
+    gl.Draw.StateSerial++;
 }

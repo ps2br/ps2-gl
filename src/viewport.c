@@ -28,4 +28,5 @@ glViewport (GLint x, GLint y, GLsizei width, GLsizei height)
     gl.ViewportY = y;
     gl.ViewportWidth = width;
     gl.ViewportHeight = height;
+    gl.Draw.StateSerial++;
 }
