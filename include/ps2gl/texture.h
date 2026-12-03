@@ -35,6 +35,7 @@ typedef struct ps2gl_texture_t
 
     GLint MinFilter;
     GLint MagFilter;
+    GLint WrapS, WrapT;
 
     /** Textures with up to 256 colors are stored as 4 or 8 bit indices into
      *  a palette (4 to 8 times less VRAM), see PS2GL_SetAutoPalette.
@@ -44,6 +45,8 @@ typedef struct ps2gl_texture_t
 
     /** color attachment of a framebuffer: RGBA32 in reserved VRAM */
     GLboolean IsRenderTarget;
+    /** the image is the screen, see glTexImageScreenPS2 */
+    GLboolean IsScreenTexture;
 } PS2GL_Texture;
 
 typedef struct ps2_texture_context_t

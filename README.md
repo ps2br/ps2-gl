@@ -55,6 +55,11 @@
   `glTexSubImage2D` on such a texture turns it back into a 32 bit texture.
   `PS2GL_SetAutoPalette(GL_FALSE)` keeps every texture at 32 bits.
 
+  `GL_TEXTURE_WRAP_S/T`: `GL_REPEAT` (default), `GL_CLAMP` and `GL_CLAMP_TO_EDGE`
+  (both clamp to the edge of the image, the GS has no border color). The GS works with
+  power of 2 sizes: clamping also keeps the filtering of a 100x60 image from reading
+  the unused texels up to 128x64.
+
 # Render to texture
   `<ps2gl/framebuffer.h>` implements the part of `GL_EXT_framebuffer_object` used
   to draw into a texture: `glGenFramebuffersEXT`, `glBindFramebufferEXT`,
@@ -62,7 +67,9 @@
   `glCheckFramebufferStatusEXT` and `glGetFramebufferAttachmentParameterivEXT`.
   - The color texture is RGBA32 and stays in VRAM while it is attached: it is
     never evicted by the texture manager. A 640x448 screen leaves ~0.8 MB of VRAM,
-    e.g. a 256x256 target takes 256 KB.
+    e.g. a 256x256 target takes 256 KB. When a target does not fit in 32 bits it is
+    made 16 bits (RGBA 5551, dithered, with a 16-bit depth buffer): a 640x448 target
+    takes 560 KB.
   - Every target has a depth buffer: the screen one is reused when the target is
     not bigger than the screen, otherwise it gets its own.
   - Like OpenGL, the first row of the texture is the bottom of the image.
@@ -75,6 +82,22 @@
 
   Depth is only written while `GL_DEPTH_TEST` is enabled and `glDepthMask` is
   `GL_TRUE`, like OpenGL (ZMSK of the GS Z buffer register follows both).
+
+# PS2 extensions
+  `<ps2gl/ps2ext.h>` (included by `<ps2gl/context.h>`) adds two extensions, listed in
+  `GL_EXTENSIONS`, for screen effects made of GS operations (used by raylib to run its
+  shaders as PS2 effects):
+  - `GL_PS2_screen_texture`: `glTexImageScreenPS2(GL_TEXTURE_2D)` makes the bound
+    texture the screen being drawn, without a copy: what was drawn so far this frame
+    can be used as a texture (filtered, scaled, blended back).
+  - `GL_PS2_draw_bounds`: `glBeginBoundsPS2()` / `glEndBoundsPS2(rect)` return the
+    rectangle (x, y, width, height in pixels from the top-left corner of the buffer
+    drawn into) covered by what was drawn in between, so an effect only works on it.
+    Nothing is tracked, at no cost, outside of them.
+
+  The GS samples textures near the top-left corner of each pixel, not at its center:
+  to copy or scale an image without moving it, move the texture coordinates by 3/4
+  of a destination pixel (measured on PCSX2).
 
 # Known limitations
   - The library is installed as `libps2gl.a`, the same name used by

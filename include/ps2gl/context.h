@@ -24,6 +24,7 @@
 
 #include "ps2gl/draw.h"
 #include "ps2gl/framebuffer.h"
+#include "ps2gl/ps2ext.h"
 #include "ps2gl/matrix.h"
 #include "ps2gl/render.h"
 #include "ps2gl/texture.h"

@@ -14,6 +14,7 @@ add_library(ps2gl
     src/common.c
     src/texture.c
     src/framebuffer.c
+    src/ps2ext.c
     src/render.c)
 
 target_include_directories(ps2gl PUBLIC

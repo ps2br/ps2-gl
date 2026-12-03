@@ -107,6 +107,11 @@ struct ps2gl_renderer_t
 
     void (*SetImplTextureFilter) (PS2GL_ImplTexture *, PS2GL_TextureFilter);
 
+    /** GL_TEXTURE_WRAP_S/T: TRUE clamps to the image edge, FALSE repeats.
+     *  May be NULL: textures always repeat */
+    void (*SetImplTextureWrap) (PS2GL_ImplTexture *, GLboolean clampS,
+                                GLboolean clampT);
+
     /** Palette of a PS2GL_PSM_T8/T4 texture: count colors in the RGBA32
      *  texel format (alpha 0x80 = 1.0), set before
      *  FinishImplTextureCreation. NULL when paletted textures are not
@@ -149,6 +154,12 @@ struct ps2gl_renderer_t
     /** Draws into a render target texture, NULL draws to the screen.
      *  GetWidth/GetHeight and the scissor reset follow the target */
     void (*SetRenderTarget) (PS2GL_Renderer *, PS2GL_ImplTexture *);
+
+    /** Optional (GL_PS2_screen_texture): the texture image becomes the
+     *  screen buffer being drawn (its image in RAM is released). Sets the
+     *  size of the screen. Returns GL_FALSE when not supported */
+    GLboolean (*MakeScreenTexture) (PS2GL_Renderer *, PS2GL_ImplTexture *,
+                                    int *width, int *height);
 };
 
 /** Inits a gsKit implementation of PS2GL Renderer */

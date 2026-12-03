@@ -4,7 +4,7 @@
 #include <math.h>
 #include <GL/gl.h>
 #include "ps2gl/context.h"
-struct ps2gl_impl_texture_t { int w,h; void *mem; PS2GL_TexturePSM psm; u32 pal[256]; int ncolors; int rt; };
+struct ps2gl_impl_texture_t { int w,h; void *mem; PS2GL_TexturePSM psm; u32 pal[256]; int ncolors; int rt; int wrap; };
 static int ntri, nline, ntex; static PS2GL_Vertex last[3]; static GLboolean blend;
 static GLsizei W(PS2GL_Renderer*r){return 640;} static GLsizei H(PS2GL_Renderer*r){return 448;}
 static void nop(){}
@@ -20,6 +20,7 @@ static void*AM(PS2GL_ImplTexture*t){return t->mem=malloc(t->w*t->h*4);}
 static u32 GS(PS2GL_ImplTexture*t){return t->w*t->h*4;}
 static void FT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){}
 static void SF(PS2GL_ImplTexture*t,PS2GL_TextureFilter f){}
+static void SW(PS2GL_ImplTexture*t,GLboolean s,GLboolean tt){t->wrap=(s?1:0)|(tt?2:0);}
 static int ndestroy, ninval;
 static void*GM(PS2GL_ImplTexture*t){return t->mem;}
 static void IV(PS2GL_Renderer*r,PS2GL_ImplTexture*t){ninval++;}
@@ -29,6 +30,7 @@ static void Spr(PS2GL_Renderer*r,PS2GL_Vertex*a,PS2GL_Vertex*b,PS2GL_ImplTexture
 static PS2GL_ImplTexture *rtarget; static int nsettarget;
 static GLboolean MRT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){if(t->psm!=PS2GL_PSM_32)return GL_FALSE;t->rt=1;free(t->mem);t->mem=NULL;return GL_TRUE;}
 static void SRT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){rtarget=t;nsettarget++;}
+static GLboolean MST(PS2GL_Renderer*r,PS2GL_ImplTexture*t,int*w,int*h){free(t->mem);t->mem=NULL;t->w=*w=640;t->h=*h=448;t->rt=2;return GL_TRUE;}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
  PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;r.SetImplTexturePalette=SP;
@@ -235,6 +237,44 @@ int main(){ int fails=0;
    CHECK(glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)!=GL_FRAMEBUFFER_COMPLETE_EXT);
    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,0); glDeleteFramebuffersEXT(1,&fb); glDeleteTextures(1,&tex);
    glViewport(0,0,640,448);
+ }
+ { /* GL_PS2_draw_bounds and GL_PS2_screen_texture */
+   glViewport(0,0,640,448); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+   GLint rc[4]={1,1,1,1};
+   void *spr=r.DrawSprite, *tri=r.DrawFilledTriangle;
+   glBeginBoundsPS2(); CHECK(r.DrawSprite!=spr && r.DrawFilledTriangle!=tri);
+   CHECK(!glEndBoundsPS2(rc) && rc[2]==0); /* nothing drawn */
+   CHECK((void*)r.DrawSprite==spr && (void*)r.DrawFilledTriangle==tri);
+   int n0=nsprite, t0=ntri;
+   glBeginBoundsPS2();
+   glBegin(GL_QUADS); glVertex2f(100,50); glVertex2f(100,80); glVertex2f(300,80); glVertex2f(300,50); glEnd();
+   glBegin(GL_TRIANGLES); glVertex2f(10.5f,200); glVertex2f(50,400); glVertex2f(20,300); glEnd();
+   CHECK(glEndBoundsPS2(rc)); CHECK(nsprite==n0+1 && ntri==t0+1); /* still drawn */
+   CHECK(rc[0]==10 && rc[1]==50 && rc[2]>=290 && rc[2]<=291 && rc[3]>=350 && rc[3]<=351); /* float rounding */
+   glBeginBoundsPS2(); /* clamped to the buffer */
+   glBegin(GL_QUADS); glVertex2f(-20,-20); glVertex2f(-20,900); glVertex2f(900,900); glVertex2f(900,-20); glEnd();
+   CHECK(glEndBoundsPS2(rc) && rc[0]==0 && rc[1]==0 && rc[2]==640 && rc[3]==448);
+   glGetError(); CHECK(!glEndBoundsPS2(rc) && glGetError()==GL_INVALID_OPERATION);
+   CHECK(strstr((const char*)glGetString(GL_EXTENSIONS),"GL_PS2_draw_bounds")!=NULL);
+   /* screen texture */
+   GLuint tex; glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+   glGetError(); glTexImageScreenPS2(GL_TEXTURE_2D); CHECK(glGetError()==GL_INVALID_OPERATION); /* no renderer support */
+   r.MakeScreenTexture=MST; glTexImageScreenPS2(GL_TEXTURE_2D); CHECK(glGetError()==GL_NO_ERROR);
+   PS2GL_Texture *st=&gl.Tex.Textures[tex];
+   CHECK(st->IsScreenTexture && st->Width==640 && st->Height==448 && st->PaletteBits==0 && st->ImplTexture->rt==2);
+   GLubyte px[4]={0}; glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px); CHECK(glGetError()==GL_INVALID_OPERATION);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL); CHECK(!st->IsScreenTexture);
+   glDeleteTextures(1,&tex); r.MakeScreenTexture=NULL;
+   /* wrap: set before and after the image, no hook = no crash */
+   glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+   glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE); CHECK(glGetError()==GL_NO_ERROR);
+   r.SetImplTextureWrap=SW;
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+   PS2GL_Texture *wt=&gl.Tex.Textures[tex]; CHECK(wt->ImplTexture->wrap==1);
+   glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP); CHECK(wt->ImplTexture->wrap==3);
+   glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT); CHECK(wt->ImplTexture->wrap==2);
+   glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x1234); CHECK(glGetError()==GL_INVALID_ENUM && wt->ImplTexture->wrap==2);
+   glDeleteTextures(1,&tex); r.SetImplTextureWrap=NULL;
  }
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);

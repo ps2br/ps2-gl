@@ -47,6 +47,8 @@ glGenTextures (GLsizei n, GLuint *textures)
                 gl.Tex.Textures[id].Used = 1;
                 gl.Tex.Textures[id].MinFilter = GL_NEAREST_MIPMAP_LINEAR;
                 gl.Tex.Textures[id].MagFilter = GL_LINEAR;
+                gl.Tex.Textures[id].WrapS = GL_REPEAT;
+                gl.Tex.Textures[id].WrapT = GL_REPEAT;
                 textures[i] = id;
                 break;
             }
@@ -131,6 +133,19 @@ PS2GL_GLFilterToFilter (GLint filter)
 }
 
 /** Number of components of a client pixel format, 0 if unsupported */
+/** GL_CLAMP and GL_CLAMP_TO_EDGE both clamp to the image: the GS has
+ *  no border color */
+static void
+PS2GL_ApplyTextureWrap (PS2GL_Texture *tex)
+{
+    if (tex->ImplTexture && gl.Renderer->SetImplTextureWrap)
+        gl.Renderer->SetImplTextureWrap (tex->ImplTexture,
+                                         tex->WrapS == GL_CLAMP
+                                             || tex->WrapS == GL_CLAMP_TO_EDGE,
+                                         tex->WrapT == GL_CLAMP
+                                             || tex->WrapT == GL_CLAMP_TO_EDGE);
+}
+
 static int
 PS2GL_FormatComponents (GLenum format)
 {
@@ -299,6 +314,7 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
      *  old one, the framebuffers are pointed to the new one at the end */
     GLboolean renderTarget = tex->IsRenderTarget;
     tex->IsRenderTarget = GL_FALSE;
+    tex->IsScreenTexture = GL_FALSE;
     if (renderTarget && gl.Fb.DrawingToTexture && gl.Renderer->SetRenderTarget)
         gl.Renderer->SetRenderTarget (gl.Renderer, NULL);
 
@@ -361,6 +377,7 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
 
     tex->ImplTexture = gl.Renderer->CreateImplTexture (
         width, height, psm, PS2GL_GLFilterToFilter (tex->MagFilter));
+    PS2GL_ApplyTextureWrap (tex);
 
     u8 *mem = gl.Renderer->AllocateImplTextureMem (tex->ImplTexture);
     if (!mem)
@@ -426,6 +443,42 @@ PS2GL_MakeTextureRenderTarget (GLuint texture)
     return GL_TRUE;
 }
 
+void
+glTexImageScreenPS2 (GLenum target)
+{
+    if (target != GL_TEXTURE_2D)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+    if (gl.Tex.BoundTexture == 0 || !gl.Renderer->MakeScreenTexture)
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+
+    /** a 1x1 RGBA32 image, replaced by the screen */
+    static const GLubyte texel[4] = { 0, 0, 0, 0xFF };
+    GLboolean noAutoPalette = gl.Tex.NoAutoPalette;
+    gl.Tex.NoAutoPalette = GL_TRUE;
+    glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA,
+                  GL_UNSIGNED_BYTE, texel);
+    gl.Tex.NoAutoPalette = noAutoPalette;
+
+    PS2GL_Texture *tex = &gl.Tex.Textures[gl.Tex.BoundTexture];
+    int width, height;
+    if (!tex->ImplTexture
+        || !gl.Renderer->MakeScreenTexture (gl.Renderer, tex->ImplTexture,
+                                            &width, &height))
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+    tex->Width = width;
+    tex->Height = height;
+    tex->IsScreenTexture = GL_TRUE;
+}
+
 /** Turns a paletted texture back into RGBA32 (before its texels are
  *  changed with colors that may not be in the palette) */
 static GLboolean
@@ -452,6 +505,7 @@ PS2GL_DepaletteTexture (PS2GL_Texture *tex)
 
     gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
     tex->ImplTexture = impl;
+    PS2GL_ApplyTextureWrap (tex);
     free (tex->Palette);
     tex->Palette = NULL;
     tex->PaletteBits = 0;
@@ -497,8 +551,8 @@ glTexSubImage2D (GLenum target, GLint level, GLint xoffset, GLint yoffset,
     if (level != 0 || !tex->ImplTexture || !pixels || width <= 0 || height <= 0)
         return;
 
-    /** the image of a render target only exists in VRAM */
-    if (tex->IsRenderTarget)
+    /** the image of a render target (or the screen) only exists in VRAM */
+    if (tex->IsRenderTarget || tex->IsScreenTexture)
     {
         gl.CurrentError = GL_INVALID_OPERATION;
         return;
@@ -556,7 +610,17 @@ glTexParameteri (GLenum target, GLenum pname, GLint param)
         break;
     case GL_TEXTURE_WRAP_S:
     case GL_TEXTURE_WRAP_T:
-        /** TODO: map to the GS CLAMP register, REPEAT is always used */
+        if (param != GL_REPEAT && param != GL_CLAMP
+            && param != GL_CLAMP_TO_EDGE)
+        {
+            gl.CurrentError = GL_INVALID_ENUM;
+            return;
+        }
+        if (pname == GL_TEXTURE_WRAP_S)
+            tex->WrapS = param;
+        else
+            tex->WrapT = param;
+        PS2GL_ApplyTextureWrap (tex);
         break;
     default:
         gl.CurrentError = GL_INVALID_ENUM;

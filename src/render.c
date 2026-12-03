@@ -52,6 +52,7 @@ struct ps2gl_renderer_platform_t
     GLboolean DepthWrite, DepthTest;
     int ZMask;
     u32 ZMax;      /** Biggest Z value for the current Z buffer format */
+    u32 ScreenZMax; /** ZMax of the screen Z buffer */
 
     /** textures destroyed during the frame, freed after the queue runs */
     PS2GL_ImplTexture *PendingFree;
@@ -60,11 +61,11 @@ struct ps2gl_renderer_platform_t
      *  it again is only needed after another texture was bound */
     PS2GL_ImplTexture *BoundTexture;
     /** TEX0/TEX1 last sent to the GS, 0 = unknown */
-    u64 Tex0, Tex1;
+    u64 Tex0, Tex1, Clamp;
     /** what Tex0/Tex1 were computed from */
     PS2GL_ImplTexture *Tex0Texture;
     u32 Tex0Vram, Tex0VramClut;
-    u8 Tex0Alpha, Tex0Filter;
+    u8 Tex0Alpha, Tex0Filter, Tex0Clamp;
 
     /** render to texture: the texture drawn into, NULL for the screen */
     PS2GL_ImplTexture *RenderTarget;
@@ -322,11 +323,19 @@ struct ps2gl_impl_texture_t
     GSTEXTURE Gs;
     PS2GL_ImplTexture *NextPendingFree;
     u8 TW, TH;          /** log2 of the size rounded up, for TEX0 */
-    int UMax, VMax;     /** biggest U/V (12.4 fixed point) */
+    int UMax, VMax;     /** biggest U/V (12.4 fixed point): just inside the last texel, so
+                         *  a coordinate of 1.0 never reads the next one */
 
     /** render target: its own VRAM (never evicted) and its depth buffer */
     GSKit_VramBlock *Block;
     u32 ZVram;
+
+    /** the image is the screen buffer being drawn (GL_PS2_screen_texture) */
+    GLboolean Screen;
+
+    /** GL_CLAMP(_TO_EDGE) on S/T: REGION_CLAMP to the image, so the
+     *  texels between the image and the power of 2 size are never read */
+    u8 Clamp; /** bit 0 = S, bit 1 = T */
 };
 
 static u8
@@ -392,8 +401,8 @@ GSKit_CreateImplTexture (int width, int height, PS2GL_TexturePSM psm,
     self->TW = GSKit_Log2 (width);
     self->TH = GSKit_Log2 (height);
     /** the GS UV registers are 14 bits */
-    self->UMax = width * 16 > 0x3FFF ? 0x3FFF : width * 16;
-    self->VMax = height * 16 > 0x3FFF ? 0x3FFF : height * 16;
+    self->UMax = width * 16 > 0x3FFF ? 0x3FFF : width * 16 - 1;
+    self->VMax = height * 16 > 0x3FFF ? 0x3FFF : height * 16 - 1;
     return self;
 }
 
@@ -536,7 +545,12 @@ GSKit_AllocVram (PS2GL_Renderer *self, u32 size)
     if (!b)
         return NULL;
 
+    /** textures may be evicted, also when the reservation fails: the bound
+     *  texture must be bound again */
     u32 start = gsKit_TexManager_reserve (gs, size, GSKIT_VRAM_PAGE);
+    p->BoundTexture = NULL;
+    p->Tex0Texture = NULL;
+    p->Tex0 = p->Tex1 = 0;
     if (start == GSKIT_ALLOC_ERROR)
     {
         free (b);
@@ -547,11 +561,6 @@ GSKit_AllocVram (PS2GL_Renderer *self, u32 size)
     b->Used = GL_TRUE;
     b->Next = p->VramBlocks;
     p->VramBlocks = b;
-
-    /** the bound texture may have been evicted */
-    p->BoundTexture = NULL;
-    p->Tex0Texture = NULL;
-    p->Tex0 = p->Tex1 = 0;
     return b;
 }
 
@@ -658,20 +667,27 @@ GSKit_MakeRenderTarget (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     if (t->PSM != GS_PSM_CT32)
         return GL_FALSE;
 
-    /** frame buffers are made of 8 KB pages of 64x32 pixels */
+    /** frame buffers are made of 8 KB pages of 64x32 pixels (32 bits) or
+     *  64x64 pixels (16 bits) */
     u32 fbw = (t->Width + 63) / 64;
-    u32 pages = fbw * ((t->Height + 31) / 32);
-    u32 size = pages * GSKIT_VRAM_PAGE;
+    u32 size = fbw * ((t->Height + 31) / 32) * GSKIT_VRAM_PAGE;
 
     /** the screen depth buffer is reused when the target fits in it, the
      *  depth is cleared with the color at the start of a texture pass */
-    u32 screenPages = (GSKit_ScreenWidth (p) / 64)
-                      * ((GSKit_ScreenHeight (p) + 31) / 32);
-    GLboolean ownDepth = pages > screenPages;
+    GLboolean ownDepth = t->Width > GSKit_ScreenWidth (p)
+                         || t->Height > GSKit_ScreenHeight (p);
 
     GSKit_VramBlock *block = GSKit_AllocVram (self, ownDepth ? 2 * size : size);
     if (!block)
-        return GL_FALSE;
+    {
+        /** not enough VRAM for 32 bits (e.g. a screen sized target): 16 bits
+         *  (RGBA 5551, dithered) and a 16 bit depth buffer take half */
+        size = fbw * ((t->Height + 63) / 64) * GSKIT_VRAM_PAGE;
+        block = GSKit_AllocVram (self, ownDepth ? 2 * size : size);
+        if (!block)
+            return GL_FALSE;
+        t->PSM = GS_PSM_CT16;
+    }
 
     /** the image now only lives in VRAM */
     gsKit_TexManager_free (gs, t);
@@ -686,6 +702,41 @@ GSKit_MakeRenderTarget (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     if (p->BoundTexture == texture)
         p->BoundTexture = NULL;
     p->Tex0Texture = NULL;
+    return GL_TRUE;
+}
+
+static GLboolean
+GSKit_MakeScreenTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture,
+                         int *width, int *height)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+    GSTEXTURE *t = &texture->Gs;
+
+    if (texture->Block)
+        return GL_FALSE;
+
+    gsKit_TexManager_free (gs, t);
+    free (t->Mem);
+    t->Mem = NULL;
+
+    t->Width = GSKit_ScreenWidth (p);
+    t->Height = GSKit_ScreenHeight (p);
+    t->PSM = gs->PSM;
+    t->TBW = t->Width / 64;
+    t->Vram = gs->ScreenBuffer[gs->ActiveBuffer & 1];
+    texture->TW = GSKit_Log2 (t->Width);
+    texture->TH = GSKit_Log2 (t->Height);
+    texture->UMax = t->Width * 16 > 0x3FFF ? 0x3FFF : t->Width * 16 - 1;
+    texture->VMax = t->Height * 16 > 0x3FFF ? 0x3FFF : t->Height * 16 - 1;
+    texture->Screen = GL_TRUE;
+
+    if (p->BoundTexture == texture)
+        p->BoundTexture = NULL;
+    p->Tex0Texture = NULL;
+
+    *width = t->Width;
+    *height = t->Height;
     return GL_TRUE;
 }
 
@@ -707,14 +758,16 @@ GSKit_SetRenderTarget (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     int zmsk = p->ZMask > 0;
     u64 frame, zbuf;
 
+    GLboolean bits16 = texture && texture->Gs.PSM == GS_PSM_CT16;
+
     if (texture)
     {
         gs->Width = texture->Gs.Width;
         gs->Height = texture->Gs.Height;
         frame = GS_SETREG_FRAME_1 (texture->Gs.Vram / GSKIT_VRAM_PAGE,
-                                   texture->Gs.TBW, GS_PSM_CT32, 0);
-        zbuf = GS_SETREG_ZBUF_1 (texture->ZVram / GSKIT_VRAM_PAGE, gs->PSMZ,
-                                 zmsk);
+                                   texture->Gs.TBW, texture->Gs.PSM, 0);
+        zbuf = GS_SETREG_ZBUF_1 (texture->ZVram / GSKIT_VRAM_PAGE,
+                                 bits16 ? GS_PSMZ_16 : gs->PSMZ, zmsk);
     }
     else
     {
@@ -727,10 +780,14 @@ GSKit_SetRenderTarget (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
                                  zmsk);
     }
     p->RenderTarget = texture;
+    p->ZMax = bits16 ? 0xFFFF : p->ScreenZMax;
 
-    u64 *d = GSKit_Packet (gs, 4);
-    *d++ = GIF_TAG_AD (4);
+    u64 *d = GSKit_Packet (gs, 5);
+    *d++ = GIF_TAG_AD (5);
     *d++ = GIF_AD;
+    /** dithering hides the banding of 16 bit targets */
+    *d++ = bits16;
+    *d++ = GS_DTHE;
     *d++ = frame;
     *d++ = GS_FRAME_1 + gs->PrimContext;
     *d++ = zbuf;
@@ -747,6 +804,15 @@ static u32
 GSKit_CurrentZBuffer (PS2GL_RendererPlatform *p)
 {
     return p->RenderTarget ? p->RenderTarget->ZVram : p->Gs->ZBuffer;
+}
+
+/** Z buffer format of the current render target */
+static int
+GSKit_CurrentZPSM (PS2GL_RendererPlatform *p)
+{
+    return p->RenderTarget && p->RenderTarget->Gs.PSM == GS_PSM_CT16
+               ? GS_PSMZ_16
+               : p->Gs->PSMZ;
 }
 
 static void
@@ -770,7 +836,7 @@ GSKit_SetZMask (PS2GL_Renderer *self, int zmsk)
     *d++ = GIF_TAG_AD (1);
     *d++ = GIF_AD;
     *d++ = GS_SETREG_ZBUF_1 (GSKit_CurrentZBuffer (p) / GSKIT_VRAM_PAGE,
-                             gs->PSMZ, zmsk);
+                             GSKit_CurrentZPSM (p), zmsk);
     *d++ = GS_ZBUF_1 + gs->PrimContext;
 }
 
@@ -812,6 +878,13 @@ GSKit_SetImplTextureFilter (PS2GL_ImplTexture *self,
                             PS2GL_TextureFilter filter)
 {
     self->Gs.Filter = GSKit_TextureFilterToGsKit (filter);
+}
+
+static void
+GSKit_SetImplTextureWrap (PS2GL_ImplTexture *self, GLboolean clampS,
+                          GLboolean clampT)
+{
+    self->Clamp = (clampS ? 1 : 0) | (clampT ? 2 : 0);
 }
 
 /** Untextured primitives: RGB is used as is (0..255),
@@ -928,8 +1001,10 @@ GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     if (p->BoundTexture != texture)
     {
         /** uploads the texture to VRAM when it is not there (render
-         *  targets always are) */
-        if (!texture->Block)
+         *  targets always are), the screen alternates between 2 buffers */
+        if (texture->Screen)
+            texture->Gs.Vram = gs->ScreenBuffer[gs->ActiveBuffer & 1];
+        else if (!texture->Block)
             gsKit_TexManager_bind (gs, &texture->Gs);
         p->BoundTexture = texture;
     }
@@ -939,13 +1014,15 @@ GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     /** nothing changed since the last primitive */
     if (p->Tex0 && p->Tex0Texture == texture && p->Tex0Vram == t->Vram
         && p->Tex0VramClut == t->VramClut
-        && p->Tex0Alpha == gs->PrimAlphaEnable && p->Tex0Filter == t->Filter)
+        && p->Tex0Alpha == gs->PrimAlphaEnable && p->Tex0Filter == t->Filter
+        && p->Tex0Clamp == texture->Clamp)
         return;
     p->Tex0Texture = texture;
     p->Tex0Vram = t->Vram;
     p->Tex0VramClut = t->VramClut;
     p->Tex0Alpha = gs->PrimAlphaEnable;
     p->Tex0Filter = t->Filter;
+    p->Tex0Clamp = texture->Clamp;
 
     /** paletted textures load their CLUT into the GS CLUT buffer when
      *  TEX0 is written */
@@ -959,20 +1036,27 @@ GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
                                     texture->TH, gs->PrimAlphaEnable, 0, 0, 0,
                                     0, 0, GS_CLUT_STOREMODE_NOLOAD);
     u64 tex1 = GS_SETREG_TEX1 (0, 0, t->Filter, t->Filter, 0, 0, 0);
+    /** REPEAT is 0, REGION_CLAMP (2) keeps U/V inside the image */
+    u64 clamp = GS_SETREG_CLAMP ((texture->Clamp & 1) ? 2 : 0,
+                                 (texture->Clamp & 2) ? 2 : 0, 0,
+                                 t->Width - 1, 0, t->Height - 1);
 
-    if (tex0 == p->Tex0 && tex1 == p->Tex1)
+    if (tex0 == p->Tex0 && tex1 == p->Tex1 && clamp == p->Clamp)
         return;
 
-    u64 *d = GSKit_Packet (gs, 2);
-    *d++ = GIF_TAG_AD (2);
+    u64 *d = GSKit_Packet (gs, 3);
+    *d++ = GIF_TAG_AD (3);
     *d++ = GIF_AD;
     *d++ = tex0;
     *d++ = GS_TEX0_1 + gs->PrimContext;
     *d++ = tex1;
     *d++ = GS_TEX1_1 + gs->PrimContext;
+    *d++ = clamp;
+    *d++ = GS_CLAMP_1 + gs->PrimContext;
 
     p->Tex0 = tex0;
     p->Tex1 = tex1;
+    p->Clamp = clamp;
 }
 
 PS2GL_HOT static void
@@ -1090,6 +1174,7 @@ PS2GL_InitGSKitRenderer (void)
         self->Platform->ZMax = 0xFFFFFF;
         break;
     }
+    self->Platform->ScreenZMax = self->Platform->ZMax;
     self->Platform->DepthFunc = GSKIT_ZGEQUAL;
 
     self->GetWidth = GSKit_GetWidth;
@@ -1113,6 +1198,7 @@ PS2GL_InitGSKitRenderer (void)
     self->InvalidateImplTexture = GSKit_InvalidateImplTexture;
     self->DestroyImplTexture = GSKit_DestroyImplTexture;
     self->SetImplTextureFilter = GSKit_SetImplTextureFilter;
+    self->SetImplTextureWrap = GSKit_SetImplTextureWrap;
     self->SetImplTexturePalette = GSKit_SetImplTexturePalette;
 
     self->DrawLine = GSKit_DrawLine;
@@ -1121,6 +1207,7 @@ PS2GL_InitGSKitRenderer (void)
     self->DrawSprite = GSKit_DrawSprite;
     self->MakeRenderTarget = GSKit_MakeRenderTarget;
     self->SetRenderTarget = GSKit_SetRenderTarget;
+    self->MakeScreenTexture = GSKit_MakeScreenTexture;
 
     return self;
 }
