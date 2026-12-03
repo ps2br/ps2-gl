@@ -120,6 +120,14 @@ struct ps2gl_renderer_t
                                         PS2GL_Vertex *a, PS2GL_Vertex *b,
                                         PS2GL_Vertex *c,
                                         PS2GL_ImplTexture *texture);
+
+    /** Optional: axis aligned rectangle from the top-left vertex a to the
+     *  bottom-right vertex b (exclusive), with the depth and color of b.
+     *  The texture coordinates of a/b are mapped to the corners, texture
+     *  is NULL for an untextured rectangle. When NULL, rectangles are
+     *  drawn as two triangles */
+    void (*DrawSprite) (PS2GL_Renderer *, PS2GL_Vertex *a, PS2GL_Vertex *b,
+                        PS2GL_ImplTexture *texture);
 };
 
 /** Inits a gsKit implementation of PS2GL Renderer */

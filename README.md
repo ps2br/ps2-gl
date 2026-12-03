@@ -18,6 +18,16 @@
   is cut instead of dropped and big triangles stay inside the coordinate range of the
   GS. Everything inside the guard band is clipped per pixel by the GS scissor.
 
+# Performance
+  - Primitives are written straight into the gsKit drawing queue as GIF packets,
+    the texture registers are only sent when the texture changes.
+  - Quads that are axis aligned rectangles on the screen (2D sprites, text,
+    rectangles) are drawn as one GS sprite instead of two triangles.
+  - The Model-View-Projection matrix is only recomputed when a matrix changes and
+    the perspective divide is skipped for 2D/orthographic projections.
+  - The render state (blending, depth, alpha test, scissor) is only sent to the GS
+    when it changes.
+
 # Building
   ```sh
   ./playstation.sh                                   # library, installs into $PS2SDK/ports

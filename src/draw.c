@@ -23,6 +23,7 @@
 #include <debug.h>
 #include <linmath.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "ps2gl/context.h"
 #include "ps2gl/render.h"
@@ -78,16 +79,6 @@ PS2GL_PlaneDistance (const vec4 c, int plane)
     }
 }
 
-static unsigned
-PS2GL_OutCode (const vec4 c)
-{
-    unsigned out = 0;
-    for (int p = 0; p < PS2GL_CLIP_PLANES; p++)
-        if (PS2GL_PlaneDistance (c, p) < 0.f)
-            out |= 1u << p;
-    return out;
-}
-
 static void
 PS2GL_ApplyLighting (PS2GL_Vertex *v)
 {
@@ -103,39 +94,121 @@ PS2GL_ApplyLighting (PS2GL_Vertex *v)
     v->Color[2] *= dot;
 }
 
-/** Clip space => NDC => window space, only valid when w > 0 */
+/** Clip space => window space mapping of the current viewport */
+typedef struct ps2gl_window_map_t
+{
+    float ScaleX, OffsetX;
+    float ScaleY, OffsetY; /** OpenGL is bottom-left, the GS is top-left */
+} PS2GL_WindowMap;
+
+static PS2GL_WindowMap wmap;
+
 static void
+PS2GL_UpdateWindowMap (void)
+{
+    float half_w = 0.5f * gl.ViewportWidth;
+    float half_h = 0.5f * gl.ViewportHeight;
+
+    wmap.ScaleX = half_w;
+    wmap.OffsetX = gl.ViewportX + half_w;
+    wmap.ScaleY = -half_h;
+    wmap.OffsetY = (gl.Renderer->GetHeight (gl.Renderer) - gl.ViewportY
+                    - gl.ViewportHeight)
+                   + half_h;
+}
+
+/** Clip space => NDC => window space, only valid when w > 0 */
+static inline void
 PS2GL_ProjectToWindow (PS2GL_XVertex *v)
 {
     float invw = 1.f / v->Clip[3];
-    float nx = v->Clip[0] * invw;
-    float ny = v->Clip[1] * invw;
-    float nz = v->Clip[2] * invw;
 
-    /** OpenGL viewport origin is bottom-left, the GS is top-left */
-    v->V.Coords[0] = gl.ViewportX + (nx + 1.f) * 0.5f * gl.ViewportWidth;
-    v->V.Coords[1]
-        = (gl.Renderer->GetHeight (gl.Renderer) - gl.ViewportY
-           - gl.ViewportHeight)
-          + (1.f - ny) * 0.5f * gl.ViewportHeight;
-    v->V.Coords[2] = (nz + 1.f) * 0.5f;
+    v->V.Coords[0] = wmap.OffsetX + v->Clip[0] * invw * wmap.ScaleX;
+    v->V.Coords[1] = wmap.OffsetY + v->Clip[1] * invw * wmap.ScaleY;
+    v->V.Coords[2] = 0.5f + 0.5f * v->Clip[2] * invw;
+}
+
+/**
+ * Model-View-Projection matrix, recomputed only when one of the matrices
+ * changed (gl.Matrix.Serial). affine: the last row is (0, 0, 0, 1), so w is
+ * always 1 (2D and orthographic projections) and the perspective divide can
+ * be skipped.
+ */
+static struct
+{
+    GLboolean Valid;
+    GLboolean Affine;
+    unsigned Serial;
+    mat4x4 MVP;
+} mvpCache;
+
+static void
+PS2GL_UpdateMVP (void)
+{
+    if (mvpCache.Valid && mvpCache.Serial == gl.Matrix.Serial)
+        return;
+
+    mvpCache.Serial = gl.Matrix.Serial;
+    mat4x4_mul (mvpCache.MVP, gl.Matrix.Projection, gl.Matrix.ModelView);
+
+    /** linmath matrices are column major: m[column][row] */
+    mvpCache.Affine = mvpCache.MVP[0][3] == 0.f && mvpCache.MVP[1][3] == 0.f
+                      && mvpCache.MVP[2][3] == 0.f
+                      && mvpCache.MVP[3][3] == 1.f;
+    mvpCache.Valid = GL_TRUE;
 }
 
 /** Object space => clip space (+ window space when nothing is clipped) */
 static void
-PS2GL_ToClipSpace (mat4x4 mvp, const PS2GL_Vertex *in, PS2GL_XVertex *out)
+PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
 {
-    vec4 obj = { in->Coords[0], in->Coords[1], in->Coords[2], 1.f };
+    mat4x4 m;
+    memcpy (m, mvpCache.MVP, sizeof m);
+    const GLboolean affine = mvpCache.Affine;
+    const GLboolean lighting = gl.Caps.Lighting;
+    const float g = PS2GL_GUARD_BAND;
 
-    mat4x4_mul_vec4 (out->Clip, mvp, obj);
+    for (int i = 0; i < n; i++, in++, out++)
+    {
+        float x = in->Coords[0], y = in->Coords[1], z = in->Coords[2];
+        float cx = m[0][0] * x + m[1][0] * y + m[2][0] * z + m[3][0];
+        float cy = m[0][1] * x + m[1][1] * y + m[2][1] * z + m[3][1];
+        float cz = m[0][2] * x + m[1][2] * y + m[2][2] * z + m[3][2];
+        float cw = affine
+                       ? 1.f
+                       : m[0][3] * x + m[1][3] * y + m[2][3] * z + m[3][3];
 
-    out->V = *in;
-    if (gl.Caps.Lighting)
-        PS2GL_ApplyLighting (&out->V);
+        out->Clip[0] = cx;
+        out->Clip[1] = cy;
+        out->Clip[2] = cz;
+        out->Clip[3] = cw;
 
-    out->Out = PS2GL_OutCode (out->Clip);
-    if (!out->Out)
-        PS2GL_ProjectToWindow (out);
+        out->V = *in;
+        if (lighting)
+            PS2GL_ApplyLighting (&out->V);
+
+        /** same planes as PS2GL_PlaneDistance */
+        float gw = g * cw;
+        unsigned code = (cz + cw < 0.f) ? 1u : 0u;
+        code |= (cw - cz < 0.f) ? 2u : 0u;
+        code |= (cx + gw < 0.f) ? 4u : 0u;
+        code |= (gw - cx < 0.f) ? 8u : 0u;
+        code |= (cy + gw < 0.f) ? 16u : 0u;
+        code |= (gw - cy < 0.f) ? 32u : 0u;
+        out->Out = code;
+
+        if (code)
+            continue;
+
+        if (affine)
+        {
+            out->V.Coords[0] = wmap.OffsetX + cx * wmap.ScaleX;
+            out->V.Coords[1] = wmap.OffsetY + cy * wmap.ScaleY;
+            out->V.Coords[2] = 0.5f + 0.5f * cz;
+        }
+        else
+            PS2GL_ProjectToWindow (out);
+    }
 }
 
 /** out = a + (b - a) * t, for the clip position and every attribute */
@@ -189,15 +262,24 @@ PS2GL_ClipPolygon (PS2GL_XVertex *poly, int n, unsigned planes)
     return n;
 }
 
-/** Culling + rasterization of a triangle already in window space */
-static void
-PS2GL_RasterTriangle (PS2GL_Vertex *pa, PS2GL_Vertex *pb, PS2GL_Vertex *pc)
+/** Texture used by the textured primitives, NULL when texturing is off */
+static PS2GL_ImplTexture *
+PS2GL_ActiveTexture (void)
 {
-    PS2GL_Vertex a = *pa, b = *pb, c = *pc;
+    if (!gl.Caps.Texture2D || gl.Tex.BoundTexture == 0)
+        return NULL;
+    return gl.Tex.Textures[gl.Tex.BoundTexture].ImplTexture;
+}
 
+/** Face culling of a triangle in window space. Returns GL_FALSE when it is
+ *  culled, otherwise the polygon mode to draw it with */
+static GLboolean
+PS2GL_FaceMode (const PS2GL_Vertex *a, const PS2GL_Vertex *b,
+                const PS2GL_Vertex *c, GLenum *polygon_mode)
+{
     /** Signed area in window space (Y grows downwards) */
-    float area = (b.Coords[0] - a.Coords[0]) * (c.Coords[1] - a.Coords[1])
-                 - (b.Coords[1] - a.Coords[1]) * (c.Coords[0] - a.Coords[0]);
+    float area = (b->Coords[0] - a->Coords[0]) * (c->Coords[1] - a->Coords[1])
+                 - (b->Coords[1] - a->Coords[1]) * (c->Coords[0] - a->Coords[0]);
 
     GLboolean ccw = area < 0.f;
     GLboolean front = (gl.Draw.FrontFace == GL_CW) ? !ccw : ccw;
@@ -205,43 +287,130 @@ PS2GL_RasterTriangle (PS2GL_Vertex *pa, PS2GL_Vertex *pb, PS2GL_Vertex *pc)
     if (gl.Caps.CullFace)
     {
         if (gl.Draw.CullFaceMode == GL_FRONT_AND_BACK)
-            return;
+            return GL_FALSE;
         if (gl.Draw.CullFaceMode == GL_FRONT && front)
-            return;
+            return GL_FALSE;
         if (gl.Draw.CullFaceMode == GL_BACK && !front)
-            return;
+            return GL_FALSE;
     }
 
-    GLenum polygon_mode
-        = front ? gl.Draw.Polygon.FrontMode : gl.Draw.Polygon.BackMode;
+    *polygon_mode = front ? gl.Draw.Polygon.FrontMode : gl.Draw.Polygon.BackMode;
+    return GL_TRUE;
+}
+
+/** Culling + rasterization of a triangle already in window space */
+static void
+PS2GL_RasterTriangle (PS2GL_Vertex *a, PS2GL_Vertex *b, PS2GL_Vertex *c)
+{
+    GLenum polygon_mode;
+    if (!PS2GL_FaceMode (a, b, c, &polygon_mode))
+        return;
 
     switch (polygon_mode)
     {
     case GL_FILL:
-        if (gl.Caps.Texture2D && gl.Tex.BoundTexture != 0
-            && gl.Tex.Textures[gl.Tex.BoundTexture].ImplTexture)
-        {
-            PS2GL_Texture *texture = &gl.Tex.Textures[gl.Tex.BoundTexture];
+    {
+        PS2GL_ImplTexture *texture = PS2GL_ActiveTexture ();
+        if (texture)
             gl.Renderer->DrawFilledTexturedTriangle (
-                gl.Renderer, gl.Draw.CurrentShadeModel, &a, &b, &c,
-                texture->ImplTexture);
-        }
+                gl.Renderer, gl.Draw.CurrentShadeModel, a, b, c, texture);
         else
             gl.Renderer->DrawFilledTriangle (
-                gl.Renderer, gl.Draw.CurrentShadeModel, &a, &b, &c);
+                gl.Renderer, gl.Draw.CurrentShadeModel, a, b, c);
         break;
+    }
     case GL_LINE:
-        gl.Renderer->DrawLine (gl.Renderer, gl.Draw.CurrentShadeModel, &a,
-                               &b);
-        gl.Renderer->DrawLine (gl.Renderer, gl.Draw.CurrentShadeModel, &b,
-                               &c);
-        gl.Renderer->DrawLine (gl.Renderer, gl.Draw.CurrentShadeModel, &c,
-                               &a);
+        gl.Renderer->DrawLine (gl.Renderer, gl.Draw.CurrentShadeModel, a, b);
+        gl.Renderer->DrawLine (gl.Renderer, gl.Draw.CurrentShadeModel, b, c);
+        gl.Renderer->DrawLine (gl.Renderer, gl.Draw.CurrentShadeModel, c, a);
         break;
     default:
         /** TODO: GL_POINT polygon mode */
         break;
     }
+}
+
+static inline GLboolean
+PS2GL_SameColor (const PS2GL_Vertex *a, const PS2GL_Vertex *b)
+{
+    return a->Color[0] == b->Color[0] && a->Color[1] == b->Color[1]
+           && a->Color[2] == b->Color[2] && a->Color[3] == b->Color[3];
+}
+
+/**
+ * A quad that is an axis aligned rectangle on the screen, with a constant
+ * depth and color and a texture mapping that doesn't rotate, is drawn as a
+ * single GS sprite instead of two triangles (2D sprites, text, rectangles).
+ * Returns GL_FALSE when the quad must be drawn as triangles.
+ */
+static GLboolean
+PS2GL_TryDrawSprite (PS2GL_XVertex *q)
+{
+    if (!gl.Renderer->DrawSprite || (q[0].Out | q[1].Out | q[2].Out | q[3].Out))
+        return GL_FALSE;
+
+    const PS2GL_Vertex *a = &q[0].V, *b = &q[1].V, *c = &q[2].V, *d = &q[3].V;
+    PS2GL_ImplTexture *texture = PS2GL_ActiveTexture ();
+
+    if (a->Coords[2] != b->Coords[2] || a->Coords[2] != c->Coords[2]
+        || a->Coords[2] != d->Coords[2])
+        return GL_FALSE;
+
+    if (a->Coords[0] == b->Coords[0] && b->Coords[1] == c->Coords[1]
+        && c->Coords[0] == d->Coords[0] && d->Coords[1] == a->Coords[1])
+    {
+        /** a-b and c-d are vertical edges, b-c and d-a horizontal ones */
+        if (texture
+            && (a->TexCoords[0] != b->TexCoords[0]
+                || c->TexCoords[0] != d->TexCoords[0]
+                || b->TexCoords[1] != c->TexCoords[1]
+                || d->TexCoords[1] != a->TexCoords[1]))
+            return GL_FALSE;
+    }
+    else if (a->Coords[1] == b->Coords[1] && b->Coords[0] == c->Coords[0]
+             && c->Coords[1] == d->Coords[1] && d->Coords[0] == a->Coords[0])
+    {
+        /** a-b and c-d are horizontal edges, b-c and d-a vertical ones */
+        if (texture
+            && (a->TexCoords[1] != b->TexCoords[1]
+                || c->TexCoords[1] != d->TexCoords[1]
+                || b->TexCoords[0] != c->TexCoords[0]
+                || d->TexCoords[0] != a->TexCoords[0]))
+            return GL_FALSE;
+    }
+    else
+        return GL_FALSE;
+
+    /** OpenGL flat shaded quads use the color of their last vertex */
+    if (gl.Draw.CurrentShadeModel != GL_FLAT
+        && (!PS2GL_SameColor (a, b) || !PS2GL_SameColor (a, c)
+            || !PS2GL_SameColor (a, d)))
+        return GL_FALSE;
+
+    GLenum polygon_mode;
+    if (!PS2GL_FaceMode (a, b, c, &polygon_mode))
+        return GL_TRUE; /** culled */
+    if (polygon_mode != GL_FILL)
+        return GL_FALSE;
+
+    /** a and c are opposite corners: top-left/bottom-right sprite corners */
+    PS2GL_Vertex tl = *d, br = *d;
+    GLboolean ax = a->Coords[0] <= c->Coords[0];
+    GLboolean ay = a->Coords[1] <= c->Coords[1];
+
+    tl.Coords[0] = ax ? a->Coords[0] : c->Coords[0];
+    br.Coords[0] = ax ? c->Coords[0] : a->Coords[0];
+    tl.Coords[1] = ay ? a->Coords[1] : c->Coords[1];
+    br.Coords[1] = ay ? c->Coords[1] : a->Coords[1];
+    tl.TexCoords[0] = ax ? a->TexCoords[0] : c->TexCoords[0];
+    br.TexCoords[0] = ax ? c->TexCoords[0] : a->TexCoords[0];
+    tl.TexCoords[1] = ay ? a->TexCoords[1] : c->TexCoords[1];
+    br.TexCoords[1] = ay ? c->TexCoords[1] : a->TexCoords[1];
+
+    if (tl.Coords[0] < br.Coords[0] && tl.Coords[1] < br.Coords[1])
+        gl.Renderer->DrawSprite (gl.Renderer, &tl, &br, texture);
+
+    return GL_TRUE;
 }
 
 static void
@@ -314,28 +483,76 @@ PS2GL_DrawLine (PS2GL_XVertex *xa, PS2GL_XVertex *xb)
                            &b.V);
 }
 
+/** Render state last sent to the renderer, only changes are sent */
+typedef struct ps2gl_render_state_t
+{
+    GLboolean Scissor;
+    GLint ScissorX, ScissorY;
+    GLsizei ScissorWidth, ScissorHeight;
+    GLboolean DepthMask;
+    GLenum DepthFunc;
+    GLboolean DepthTest;
+    GLboolean Blend;
+    GLenum BlendSrc, BlendDst;
+    GLboolean AlphaTest;
+    GLenum AlphaFunc;
+    GLclampf AlphaRef;
+} PS2GL_RenderState;
+
+static PS2GL_RenderState appliedState;
+static GLboolean appliedStateValid;
+
+void
+PS2GL_InvalidateDrawCaches (void)
+{
+    appliedStateValid = GL_FALSE;
+    mvpCache.Valid = GL_FALSE;
+}
+
 static void
 PS2GL_ApplyRenderState (void)
 {
-    if (gl.Caps.Scissor)
+    PS2GL_RenderState s;
+    memset (&s, 0, sizeof s); /** padding takes part in the memcmp */
+
+    s.Scissor = gl.Caps.Scissor;
+    if (s.Scissor)
     {
         /** OpenGL scissor origin is bottom-left */
-        GLint y = gl.Renderer->GetHeight (gl.Renderer) - gl.Draw.Scissor.Y
-                  - gl.Draw.Scissor.Height;
-        gl.Renderer->SetScissor (gl.Renderer, gl.Draw.Scissor.X, y,
-                                 gl.Draw.Scissor.Width,
-                                 gl.Draw.Scissor.Height);
+        s.ScissorX = gl.Draw.Scissor.X;
+        s.ScissorY = gl.Renderer->GetHeight (gl.Renderer) - gl.Draw.Scissor.Y
+                     - gl.Draw.Scissor.Height;
+        s.ScissorWidth = gl.Draw.Scissor.Width;
+        s.ScissorHeight = gl.Draw.Scissor.Height;
     }
+    s.DepthMask = gl.Caps.DepthBufferWriteEnable;
+    s.DepthFunc = gl.Draw.CurrentDepthFunc;
+    s.DepthTest = gl.Caps.DepthTest;
+    s.Blend = gl.Caps.Blend;
+    s.BlendSrc = gl.Draw.BlendSrc;
+    s.BlendDst = gl.Draw.BlendDst;
+    s.AlphaTest = gl.Caps.AlphaTest;
+    s.AlphaFunc = gl.Draw.AlphaFunc;
+    s.AlphaRef = gl.Draw.AlphaRef;
+
+    if (appliedStateValid && !memcmp (&s, &appliedState, sizeof s))
+        return;
+
+    if (s.Scissor)
+        gl.Renderer->SetScissor (gl.Renderer, s.ScissorX, s.ScissorY,
+                                 s.ScissorWidth, s.ScissorHeight);
     else
         gl.Renderer->ResetScissor (gl.Renderer);
 
-    gl.Renderer->SetDepthMask (gl.Renderer, gl.Caps.DepthBufferWriteEnable);
-    gl.Renderer->SetDepthFunc (gl.Renderer, gl.Draw.CurrentDepthFunc);
-    gl.Renderer->EnableDepthTest (gl.Renderer, gl.Caps.DepthTest);
-    gl.Renderer->SetBlend (gl.Renderer, gl.Caps.Blend, gl.Draw.BlendSrc,
-                           gl.Draw.BlendDst);
-    gl.Renderer->SetAlphaTest (gl.Renderer, gl.Caps.AlphaTest,
-                               gl.Draw.AlphaFunc, gl.Draw.AlphaRef);
+    gl.Renderer->SetDepthMask (gl.Renderer, s.DepthMask);
+    gl.Renderer->SetDepthFunc (gl.Renderer, s.DepthFunc);
+    gl.Renderer->EnableDepthTest (gl.Renderer, s.DepthTest);
+    gl.Renderer->SetBlend (gl.Renderer, s.Blend, s.BlendSrc, s.BlendDst);
+    gl.Renderer->SetAlphaTest (gl.Renderer, s.AlphaTest, s.AlphaFunc,
+                               s.AlphaRef);
+
+    appliedState = s;
+    appliedStateValid = GL_TRUE;
 }
 
 void
@@ -348,13 +565,9 @@ glEnd (void)
         return;
 
     PS2GL_ApplyRenderState ();
-
-    /** Model-View-Projection is computed once per batch */
-    mat4x4 mvp;
-    mat4x4_mul (mvp, gl.Matrix.Projection, gl.Matrix.ModelView);
-
-    for (int i = 0; i < n; i++)
-        PS2GL_ToClipSpace (mvp, &gl.Draw.Vertices[i], &xverts[i]);
+    PS2GL_UpdateMVP ();
+    PS2GL_UpdateWindowMap ();
+    PS2GL_TransformVertices (gl.Draw.Vertices, xverts, n);
 
     switch (gl.Draw.CurrentMode)
     {
@@ -382,6 +595,8 @@ glEnd (void)
     case GL_QUADS:
         for (int i = 0; i + 3 < n; i += 4)
         {
+            if (PS2GL_TryDrawSprite (&xverts[i]))
+                continue;
             PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1], &xverts[i + 2]);
             PS2GL_DrawTriangle (&xverts[i], &xverts[i + 2], &xverts[i + 3]);
         }

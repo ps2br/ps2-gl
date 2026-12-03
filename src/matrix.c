@@ -96,6 +96,7 @@ glMatrixMode (GLenum mode)
 void
 glLoadIdentity (void)
 {
+    gl.Matrix.Serial++;
     if (gl.Matrix.Mode == GL_MODELVIEW)
     {
         PS2GL_MatrixIdentity (gl.Matrix.ModelView);
@@ -135,6 +136,7 @@ glPushMatrix (void)
 void
 glPopMatrix (void)
 {
+    gl.Matrix.Serial++;
     if (gl.Matrix.Mode == GL_MODELVIEW)
     {
         if (gl.Matrix.ModelViewTop <= 0)
@@ -162,6 +164,7 @@ glPopMatrix (void)
 void
 glMultMatrixf (const GLfloat *m)
 {
+    gl.Matrix.Serial++;
     mat4x4 temp;
     memcpy(temp, m, sizeof(temp));
 
@@ -271,5 +274,6 @@ glFrustum (GLdouble left, GLdouble right, GLdouble bottom, GLdouble top,
 void
 glLoadMatrixf (const GLfloat *m)
 {
+    gl.Matrix.Serial++;
     memcpy (*PS2GL_CurrentMatrix (), m, sizeof (mat4x4));
 }

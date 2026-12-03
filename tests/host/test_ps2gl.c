@@ -22,6 +22,8 @@ static int ndestroy, ninval;
 static void*GM(PS2GL_ImplTexture*t){return t->mem;}
 static void IV(PS2GL_Renderer*r,PS2GL_ImplTexture*t){ninval++;}
 static void DT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){ndestroy++;free(t->mem);free(t);}
+static int nsprite; static PS2GL_Vertex sa, sb; static PS2GL_ImplTexture *stex;
+static void Spr(PS2GL_Renderer*r,PS2GL_Vertex*a,PS2GL_Vertex*b,PS2GL_ImplTexture*t){nsprite++;sa=*a;sb=*b;stex=t;}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
  PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;
@@ -93,6 +95,44 @@ int main(){ int fails=0;
  glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,1,-5); glEnd();
  CHECK(atest && afunc==GL_GREATER && fabsf(aref-0.5f)<1e-6);
  glAlphaFunc(0x1234,0.f); CHECK(glGetError()==GL_INVALID_ENUM); glDisable(GL_ALPHA_TEST);
+ /* sprites: axis aligned quads become one sprite when the renderer has DrawSprite */
+ r.DrawSprite=Spr;
+ glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1);
+ glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+ ntri=nsprite=0; glBegin(GL_QUADS); glColor4ub(0,255,0,255);
+ glVertex2f(110,70); glVertex2f(110,20); glVertex2f(10,20); glVertex2f(10,70); glEnd();
+ CHECK(nsprite==1 && ntri==0 && stex==NULL);
+ CHECK(sa.Coords[0]==10 && sa.Coords[1]==20 && sb.Coords[0]==110 && sb.Coords[1]==70);
+ CHECK(sb.Color[1]==1.f && sb.Color[0]==0.f);
+ /* textured, flipped horizontally: u goes from 1 at the left to 0 at the right */
+ { GLuint t; GLubyte px[16]={0}; glGenTextures(1,&t); glBindTexture(GL_TEXTURE_2D,t);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,px); glEnable(GL_TEXTURE_2D);
+   nsprite=ntex=0; glBegin(GL_QUADS);
+   glTexCoord2f(1,0); glVertex2f(10,20); glTexCoord2f(1,1); glVertex2f(10,70);
+   glTexCoord2f(0,1); glVertex2f(110,70); glTexCoord2f(0,0); glVertex2f(110,20); glEnd();
+   CHECK(nsprite==1 && ntex==0 && stex!=NULL);
+   CHECK(sa.TexCoords[0]==1 && sa.TexCoords[1]==0 && sb.TexCoords[0]==0 && sb.TexCoords[1]==1);
+   /* rotated texture mapping can't be a sprite */
+   nsprite=ntex=0; glBegin(GL_QUADS);
+   glTexCoord2f(0,0); glVertex2f(10,20); glTexCoord2f(1,0); glVertex2f(10,70);
+   glTexCoord2f(1,1); glVertex2f(110,70); glTexCoord2f(0,1); glVertex2f(110,20); glEnd();
+   CHECK(nsprite==0 && ntex==2);
+   glDisable(GL_TEXTURE_2D); glDeleteTextures(1,&t); }
+ /* rotated quad, different vertex colors and culled quads */
+ nsprite=ntri=0; glBegin(GL_QUADS); glVertex2f(60,10); glVertex2f(10,60); glVertex2f(60,110); glVertex2f(110,60); glEnd();
+ CHECK(nsprite==0 && ntri==2);
+ nsprite=ntri=0; glBegin(GL_QUADS); glColor4ub(255,0,0,255); glVertex2f(10,20); glVertex2f(10,70);
+ glColor4ub(0,0,255,255); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ CHECK(nsprite==0 && ntri==2);
+ glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+ nsprite=ntri=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(110,20); glVertex2f(110,70); glVertex2f(10,70); glEnd();
+ CHECK(nsprite==0 && ntri==0);
+ glDisable(GL_CULL_FACE);
+ /* matrices changed between batches are picked up */
+ glTranslatef(5,0,0);
+ nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ CHECK(nsprite==1 && sa.Coords[0]==15);
+ glLoadIdentity();
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);
  printf(fails?"%d failures\n":"ALL OK\n",fails); return fails;

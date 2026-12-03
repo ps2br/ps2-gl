@@ -35,6 +35,7 @@ PS2GL_Init (PS2GL_Renderer *r)
 {
     memset (&gl, 0, sizeof gl);
     memset (&gl.Draw, 0, sizeof gl.Draw);
+    PS2GL_InvalidateDrawCaches ();
     memset (&gl.Tex, 0, sizeof gl.Tex);
 
     gl.Renderer = r;

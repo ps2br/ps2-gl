@@ -37,6 +37,9 @@ typedef struct ps2gl_matrix_context
     int ProjectionTop;
 
     GLenum Mode;
+
+    /** incremented every time ModelView or Projection may have changed */
+    unsigned Serial;
 } PS2GL_MatrixContext;
 
 mat4x4 *PS2GL_CurrentMatrix (void);

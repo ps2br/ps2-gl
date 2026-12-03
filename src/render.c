@@ -27,6 +27,7 @@
 #include <dmaKit.h>
 #include <kernel.h>
 #include <gsKit.h>
+#include <gsInline.h>
 
 #include "ps2gl/types.h"
 
@@ -40,6 +41,12 @@ struct ps2gl_renderer_platform_t
 
     /** textures destroyed during the frame, freed after the queue runs */
     PS2GL_ImplTexture *PendingFree;
+
+    /** texture bound with the texture manager during this frame: binding
+     *  it again is only needed after another texture was bound */
+    PS2GL_ImplTexture *BoundTexture;
+    /** TEX0/TEX1 last sent to the GS, 0 = unknown */
+    u64 Tex0, Tex1;
 };
 
 static void GSKit_FreePendingTextures (PS2GL_Renderer *self);
@@ -82,6 +89,8 @@ GSKit_SwapBuffers (PS2GL_Renderer *self)
     gsKit_sync_flip (self->Platform->Gs);
     /** lets the texture manager reuse VRAM of textures not drawn anymore */
     gsKit_TexManager_nextFrame (self->Platform->Gs);
+    self->Platform->BoundTexture = NULL;
+    self->Platform->Tex0 = self->Platform->Tex1 = 0;
 }
 
 static void
@@ -262,7 +271,18 @@ struct ps2gl_impl_texture_t
 {
     GSTEXTURE Gs;
     PS2GL_ImplTexture *NextPendingFree;
+    u8 TW, TH;          /** log2 of the size rounded up, for TEX0 */
+    int UMax, VMax;     /** biggest U/V (12.4 fixed point) */
 };
+
+static u8
+GSKit_Log2 (int size)
+{
+    u8 l = 0;
+    while ((1 << l) < size)
+        l++;
+    return l;
+}
 
 static inline u32
 GSKit_TextureFilterToGsKit (PS2GL_TextureFilter tf)
@@ -302,6 +322,11 @@ GSKit_CreateImplTexture (int width, int height, PS2GL_TexturePSM psm,
     gs->Height = height;
     gs->Filter = GSKit_TextureFilterToGsKit (filter);
     gs->PSM = GSKit_TexturePSMToGsKit (psm);
+    self->TW = GSKit_Log2 (width);
+    self->TH = GSKit_Log2 (height);
+    /** the GS UV registers are 14 bits */
+    self->UMax = width * 16 > 0x3FFF ? 0x3FFF : width * 16;
+    self->VMax = height * 16 > 0x3FFF ? 0x3FFF : height * 16;
     return self;
 }
 
@@ -330,6 +355,8 @@ GSKit_FinishImplTextureCreation (PS2GL_Renderer *self,
     /** the image is read by DMA: write the data cache back to RAM */
     FlushCache (0);
     gsKit_TexManager_invalidate (self->Platform->Gs, &texture->Gs);
+    if (self->Platform->BoundTexture == texture)
+        self->Platform->BoundTexture = NULL;
 }
 
 static void *
@@ -343,6 +370,8 @@ GSKit_InvalidateImplTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
 {
     FlushCache (0);
     gsKit_TexManager_invalidate (self->Platform->Gs, &texture->Gs);
+    if (self->Platform->BoundTexture == texture)
+        self->Platform->BoundTexture = NULL;
 }
 
 static void
@@ -352,6 +381,8 @@ GSKit_DestroyImplTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
         return;
 
     gsKit_TexManager_free (self->Platform->Gs, &texture->Gs);
+    if (self->Platform->BoundTexture == texture)
+        self->Platform->BoundTexture = NULL;
 
     /** the drawing queued in this frame may still read the image (it runs
      *  in SwapBuffers), so the memory is released after that */
@@ -439,28 +470,123 @@ GSKit_DrawLine (PS2GL_Renderer *self, GLenum shadeModel, PS2GL_Vertex *a,
                                GSKit_DepthToZ (self, b->Coords[2]), ca, cb);
 }
 
+/**
+ * Primitives are written straight into the gsKit drawing queue as GIF
+ * packets: a REGLIST tag followed by the PRIM and vertex registers. The texture registers are only sent when they
+ * change, instead of with every primitive.
+ */
+
+/** GIF tag REGLIST with NLOOP 1 and EOP. The PRIM field of the tag is
+ *  ignored in REGLIST mode, PRIM is the first register of the list.
+ *  (gsKit GIF_TAG ends with a ';', it can't be used in an expression) */
+#define GSKIT_GIF_TAG_REGLIST(nreg)                                            \
+    (1ull | 1ull << 15 | (u64)GSKIT_GIF_FLG_REGLIST << 58 | (u64)(nreg) << 60)
+
+/** REGLIST register descriptors */
+#define R_PRIM ((u64)GS_PRIM)
+#define R_RGBAQ ((u64)GS_RGBAQ)
+#define R_UV ((u64)GS_UV)
+#define R_XYZ2 ((u64)GS_XYZ2)
+#define R_NOP ((u64)GIF_NOP)
+
+/** Reserves a packet of qwords data qwords plus its GIF tag */
+static inline u64 *
+GSKit_Packet (GSGLOBAL *gs, int qwords)
+{
+    /** GIF_AD packets are never merged by gsKit, the caller writes the
+     *  whole GIF tag in the first qword */
+    return gsKit_heap_alloc (gs, qwords, qwords * 16, GIF_AD);
+}
+
+static inline u64
+GSKit_XYZ (PS2GL_Renderer *self, const PS2GL_Vertex *v)
+{
+    GSGLOBAL *gs = self->Platform->Gs;
+    return GS_SETREG_XYZ2 (gsKit_float_to_int_x (gs, v->Coords[0]),
+                           gsKit_float_to_int_y (gs, v->Coords[1]),
+                           GSKit_DepthToZ (self, v->Coords[2]));
+}
+
+static inline int
+GSKit_UV (float t, float size, int max)
+{
+    int i = (int)(t * size * 16.0f);
+    return i < 0 ? 0 : (i > max ? max : i);
+}
+
+static inline u64
+GSKit_TexUV (const PS2GL_ImplTexture *texture, const PS2GL_Vertex *v)
+{
+    return GS_SETREG_UV (
+        GSKit_UV (v->TexCoords[0], texture->Gs.Width, texture->UMax),
+        GSKit_UV (v->TexCoords[1], texture->Gs.Height, texture->VMax));
+}
+
+static inline u64
+GSKit_Prim (GSGLOBAL *gs, int prim, int gouraud, int textured)
+{
+    return GS_SETREG_PRIM (prim, gouraud, textured, gs->PrimFogEnable,
+                           gs->PrimAlphaEnable, gs->PrimAAEnable, 1,
+                           gs->PrimContext, 0);
+}
+
+/** Makes the texture resident in VRAM and selects it */
+static void
+GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+
+    if (p->BoundTexture != texture)
+    {
+        /** uploads the texture to VRAM when it is not there */
+        gsKit_TexManager_bind (gs, &texture->Gs);
+        p->BoundTexture = texture;
+    }
+
+    GSTEXTURE *t = &texture->Gs;
+    u64 tex0 = GS_SETREG_TEX0 (t->Vram / 256, t->TBW, t->PSM, texture->TW,
+                               texture->TH, gs->PrimAlphaEnable, 0, 0, 0, 0,
+                               0, GS_CLUT_STOREMODE_NOLOAD);
+    u64 tex1 = GS_SETREG_TEX1 (0, 0, t->Filter, t->Filter, 0, 0, 0);
+
+    if (tex0 == p->Tex0 && tex1 == p->Tex1)
+        return;
+
+    u64 *d = GSKit_Packet (gs, 2);
+    *d++ = GIF_TAG_AD (2);
+    *d++ = GIF_AD;
+    *d++ = tex0;
+    *d++ = GS_TEX0_1 + gs->PrimContext;
+    *d++ = tex1;
+    *d++ = GS_TEX1_1 + gs->PrimContext;
+
+    p->Tex0 = tex0;
+    p->Tex1 = tex1;
+}
+
 static void
 GSKit_DrawFilledTriangle (PS2GL_Renderer *self, GLenum shadeModel,
                           PS2GL_Vertex *a, PS2GL_Vertex *b, PS2GL_Vertex *c)
 {
     GSGLOBAL *gs = self->Platform->Gs;
-    int za = GSKit_DepthToZ (self, a->Coords[2]);
-    int zb = GSKit_DepthToZ (self, b->Coords[2]);
-    int zc = GSKit_DepthToZ (self, c->Coords[2]);
+    /** OpenGL uses the last vertex as the provoking vertex */
+    u64 cc = GSKit_Color (c);
+    GLboolean flat = shadeModel == GL_FLAT;
 
-    if (shadeModel == GL_FLAT)
-    {
-        /** OpenGL uses the last vertex as the provoking vertex */
-        gsKit_prim_triangle_3d (gs, a->Coords[0], a->Coords[1], za,
-                                b->Coords[0], b->Coords[1], zb, c->Coords[0],
-                                c->Coords[1], zc, GSKit_Color (c));
-        return;
-    }
-
-    gsKit_prim_triangle_gouraud_3d (
-        gs, a->Coords[0], a->Coords[1], za, b->Coords[0], b->Coords[1], zb,
-        c->Coords[0], c->Coords[1], zc, GSKit_Color (a), GSKit_Color (b),
-        GSKit_Color (c));
+    /** 7 registers + 1 padding */
+    u64 *d = GSKit_Packet (gs, 4);
+    *d++ = GSKIT_GIF_TAG_REGLIST (8);
+    *d++ = R_PRIM | R_RGBAQ << 4 | R_XYZ2 << 8 | R_RGBAQ << 12
+           | R_XYZ2 << 16 | R_RGBAQ << 20 | R_XYZ2 << 24 | R_NOP << 28;
+    *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_TRIANGLE, !flat, 0);
+    *d++ = flat ? cc : GSKit_Color (a);
+    *d++ = GSKit_XYZ (self, a);
+    *d++ = flat ? cc : GSKit_Color (b);
+    *d++ = GSKit_XYZ (self, b);
+    *d++ = cc;
+    *d++ = GSKit_XYZ (self, c);
+    *d++ = 0;
 }
 
 static void
@@ -469,29 +595,60 @@ GSKit_DrawFilledTexturedTriangle (PS2GL_Renderer *self, GLenum shadeModel,
                                   PS2GL_Vertex *c, PS2GL_ImplTexture *texture)
 {
     GSGLOBAL *gs = self->Platform->Gs;
-    float w = texture->Gs.Width;
-    float h = texture->Gs.Height;
 
-    /** uploads the texture to VRAM when it is not there */
-    gsKit_TexManager_bind (gs, &texture->Gs);
+    GSKit_UseTexture (self, texture);
 
     u64 cc = GSKit_TexColor (c);
-    u64 ca = (shadeModel == GL_FLAT) ? cc : GSKit_TexColor (a);
-    u64 cb = (shadeModel == GL_FLAT) ? cc : GSKit_TexColor (b);
+    GLboolean flat = shadeModel == GL_FLAT;
 
-    gsKit_prim_triangle_goraud_texture_3d (
-        gs, &texture->Gs,
+    /** 10 registers */
+    u64 *d = GSKit_Packet (gs, 5);
+    *d++ = GSKIT_GIF_TAG_REGLIST (10);
+    *d++ = R_PRIM | R_RGBAQ << 4 | R_UV << 8 | R_XYZ2 << 12 | R_RGBAQ << 16
+           | R_UV << 20 | R_XYZ2 << 24 | R_RGBAQ << 28 | R_UV << 32
+           | R_XYZ2 << 36;
+    *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_TRIANGLE, !flat, 1);
+    *d++ = flat ? cc : GSKit_TexColor (a);
+    *d++ = GSKit_TexUV (texture, a);
+    *d++ = GSKit_XYZ (self, a);
+    *d++ = flat ? cc : GSKit_TexColor (b);
+    *d++ = GSKit_TexUV (texture, b);
+    *d++ = GSKit_XYZ (self, b);
+    *d++ = cc;
+    *d++ = GSKit_TexUV (texture, c);
+    *d++ = GSKit_XYZ (self, c);
+}
 
-        a->Coords[0], a->Coords[1], GSKit_DepthToZ (self, a->Coords[2]),
-        a->TexCoords[0] * w, a->TexCoords[1] * h,
+static void
+GSKit_DrawSprite (PS2GL_Renderer *self, PS2GL_Vertex *a, PS2GL_Vertex *b,
+                  PS2GL_ImplTexture *texture)
+{
+    GSGLOBAL *gs = self->Platform->Gs;
 
-        b->Coords[0], b->Coords[1], GSKit_DepthToZ (self, b->Coords[2]),
-        b->TexCoords[0] * w, b->TexCoords[1] * h,
+    if (!texture)
+    {
+        u64 *d = GSKit_Packet (gs, 2);
+        *d++ = GSKIT_GIF_TAG_REGLIST (4);
+        *d++ = R_PRIM | R_RGBAQ << 4 | R_XYZ2 << 8 | R_XYZ2 << 12;
+        *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_SPRITE, 0, 0);
+        *d++ = GSKit_Color (b);
+        *d++ = GSKit_XYZ (self, a);
+        *d++ = GSKit_XYZ (self, b);
+        return;
+    }
 
-        c->Coords[0], c->Coords[1], GSKit_DepthToZ (self, c->Coords[2]),
-        c->TexCoords[0] * w, c->TexCoords[1] * h,
+    GSKit_UseTexture (self, texture);
 
-        ca, cb, cc);
+    u64 *d = GSKit_Packet (gs, 3);
+    *d++ = GSKIT_GIF_TAG_REGLIST (6);
+    *d++ = R_PRIM | R_RGBAQ << 4 | R_UV << 8 | R_XYZ2 << 12 | R_UV << 16
+           | R_XYZ2 << 20;
+    *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_SPRITE, 0, 1);
+    *d++ = GSKit_TexColor (b);
+    *d++ = GSKit_TexUV (texture, a);
+    *d++ = GSKit_XYZ (self, a);
+    *d++ = GSKit_TexUV (texture, b);
+    *d++ = GSKit_XYZ (self, b);
 }
 
 PS2GL_Renderer *
@@ -546,6 +703,7 @@ PS2GL_InitGSKitRenderer (void)
     self->DrawLine = GSKit_DrawLine;
     self->DrawFilledTriangle = GSKit_DrawFilledTriangle;
     self->DrawFilledTexturedTriangle = GSKit_DrawFilledTexturedTriangle;
+    self->DrawSprite = GSKit_DrawSprite;
 
     return self;
 }

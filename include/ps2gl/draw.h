@@ -73,4 +73,8 @@ typedef struct ps2_draw_context_t
     PS2GL_Array CurrentColorArray;
 } PS2GL_DrawContext;
 
+/** Forgets the render state and matrices cached by glEnd, they are sent
+ *  to the renderer again on the next draw */
+void PS2GL_InvalidateDrawCaches (void);
+
 #endif
