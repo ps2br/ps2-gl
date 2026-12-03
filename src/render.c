@@ -494,16 +494,20 @@ GSKit_FreePendingTextures (PS2GL_Renderer *self)
  *
  * The texture manager uses the VRAM from gs->CurrentPointer (after the
  * frame/Z buffers) to the end. A render target can't be evicted (its image
- * only exists in VRAM), so its VRAM is taken from the start of that area:
- * gs->CurrentPointer moves up and the texture manager starts again (the
- * textures are uploaded again when they are drawn). The VRAM of deleted
- * render targets is reused, and given back when it is at the end.
+ * only exists in VRAM):
+ *  - gsKit with gsKit_TexManager_reserve (ps2br/ps2-gs): the VRAM is reserved
+ *    in the texture manager, only the textures in the way are evicted
+ *  - otherwise it is taken from the start of that area: gs->CurrentPointer
+ *    moves up and the texture manager starts again (the textures are uploaded
+ *    again when they are drawn). The VRAM of deleted render targets is
+ *    reused, and given back when it is at the end.
  */
 #define GSKIT_VRAM_SIZE (4 * 1024 * 1024)
 #define GSKIT_VRAM_PAGE 8192
 /** VRAM always left to the texture manager */
 #define GSKIT_TEXTURE_VRAM_MIN (128 * 1024)
 
+#ifndef GSKIT_TEXMANAGER_RESERVE
 static void
 GSKit_ResetTextureManager (PS2GL_Renderer *self)
 {
@@ -512,7 +516,63 @@ GSKit_ResetTextureManager (PS2GL_Renderer *self)
     self->Platform->Tex0Texture = NULL;
     self->Platform->Tex0 = self->Platform->Tex1 = 0;
 }
+#endif
 
+#ifdef GSKIT_TEXMANAGER_RESERVE
+static GSKit_VramBlock *
+GSKit_AllocVram (PS2GL_Renderer *self, u32 size)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+
+    u32 reserved = 0;
+    for (GSKit_VramBlock *b = p->VramBlocks; b; b = b->Next)
+        reserved += b->Size;
+    if (gs->CurrentPointer + reserved + size + GSKIT_TEXTURE_VRAM_MIN
+        > GSKIT_VRAM_SIZE)
+        return NULL;
+
+    GSKit_VramBlock *b = calloc (1, sizeof *b);
+    if (!b)
+        return NULL;
+
+    u32 start = gsKit_TexManager_reserve (gs, size, GSKIT_VRAM_PAGE);
+    if (start == GSKIT_ALLOC_ERROR)
+    {
+        free (b);
+        return NULL;
+    }
+    b->Start = start;
+    b->Size = size;
+    b->Used = GL_TRUE;
+    b->Next = p->VramBlocks;
+    p->VramBlocks = b;
+
+    /** the bound texture may have been evicted */
+    p->BoundTexture = NULL;
+    p->Tex0Texture = NULL;
+    p->Tex0 = p->Tex1 = 0;
+    return b;
+}
+
+static void
+GSKit_FreeVram (PS2GL_Renderer *self, GSKit_VramBlock *block)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+
+    for (GSKit_VramBlock **link = &p->VramBlocks; *link;
+         link = &(*link)->Next)
+    {
+        if (*link == block)
+        {
+            *link = block->Next;
+            break;
+        }
+    }
+    gsKit_TexManager_release (p->Gs, block->Start);
+    free (block);
+}
+#else
 static GSKit_VramBlock *
 GSKit_AllocVram (PS2GL_Renderer *self, u32 size)
 {
@@ -572,6 +632,7 @@ GSKit_FreeVram (PS2GL_Renderer *self, GSKit_VramBlock *block)
     if (released)
         GSKit_ResetTextureManager (self);
 }
+#endif
 
 static int
 GSKit_ScreenWidth (PS2GL_RendererPlatform *p)

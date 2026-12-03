@@ -1,3 +1,4 @@
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -37,6 +38,8 @@ int main(){ int fails=0;
  glMatrixMode(GL_MODELVIEW); glLoadIdentity();
  glClearColor(1,0,0,1);
  CHECK(gl.Draw.CurrentColor[0]==1.f && gl.Draw.CurrentColor[1]==1.f); /* clear color no longer leaks */
+ CHECK(!strcmp((const char*)glGetString(GL_VERSION),"1.1"));
+ CHECK(strstr((const char*)glGetString(GL_EXTENSIONS),"GL_EXT_framebuffer_object")!=NULL);
  /* raylib-like DrawRectangle(10,20,100,50) as CCW quad */
  glEnable(GL_BLEND);
  glBegin(GL_QUADS); glColor4ub(255,0,0,255);

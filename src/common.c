@@ -185,6 +185,8 @@ glGetString (GLenum name)
         return (const GLubyte *)"1.1";
     case GL_RENDERER:
         return (const GLubyte *)"PS2-gsKit";
+    case GL_EXTENSIONS:
+        return (const GLubyte *)"GL_EXT_framebuffer_object";
     }
     gl.CurrentError = GL_INVALID_ENUM;
     return NULL;

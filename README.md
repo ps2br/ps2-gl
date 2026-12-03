@@ -68,6 +68,11 @@
   - Like OpenGL, the first row of the texture is the bottom of the image.
   - `glTexSubImage2D` on an attached texture is `GL_INVALID_OPERATION`.
 
+  With [ps2br/ps2-gs](https://github.com/ps2br/ps2-gs) (gsKit with
+  `gsKit_TexManager_reserve`) the VRAM of a render target is reserved in the
+  texture manager and only the textures in its way are uploaded again; with the
+  stock gsKit every texture is uploaded again when a render target is created.
+
   Depth is only written while `GL_DEPTH_TEST` is enabled and `glDepthMask` is
   `GL_TRUE`, like OpenGL (ZMSK of the GS Z buffer register follows both).
 
@@ -146,4 +151,5 @@
     - [X] glLoadMatrixf
     - [X] glIsEnabled
     - [X] glGetIntegerv (viewport, max texture size, texture and framebuffer bindings)
+    - [X] glGetString (`GL_VERSION` is "1.1", `GL_EXTENSIONS` lists the extensions)
     - [X] GL_EXT_framebuffer_object (render to texture, see above)
