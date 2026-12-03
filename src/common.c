@@ -24,7 +24,7 @@
 #include <debug.h>
 #include <string.h>
 
-void
+PS2GL_HOT void
 glNormal3f (GLfloat nx, GLfloat ny, GLfloat nz)
 {
     gl.Draw.CurrentNormal[0] = nx;
@@ -33,7 +33,7 @@ glNormal3f (GLfloat nx, GLfloat ny, GLfloat nz)
 }
 
 /** Stores an OpenGL capability, unknown ones set GL_INVALID_ENUM */
-static void
+PS2GL_HOT static void
 PS2GL_SetCapability (GLenum cap, GLboolean value)
 {
     switch (cap)
@@ -90,14 +90,14 @@ PS2GL_SetCapability (GLenum cap, GLboolean value)
 }
 
 /** TODO: implement all the OpenGL Capabilities */
-void
+PS2GL_HOT void
 glEnable (GLenum cap)
 {
     PS2GL_SetCapability (cap, GL_TRUE);
 }
 
 /** TODO: implement all the OpenGL Capabilities */
-void
+PS2GL_HOT void
 glDisable (GLenum cap)
 {
     PS2GL_SetCapability (cap, GL_FALSE);

@@ -57,7 +57,7 @@ glGenTextures (GLsizei n, GLuint *textures)
     }
 }
 
-void
+PS2GL_HOT void
 glTexCoord2f (GLfloat u, GLfloat v)
 {
     gl.Tex.CurrentTexCoords[0] = u;
@@ -94,7 +94,7 @@ glDeleteTextures (GLsizei n, const GLuint *textures)
     }
 }
 
-void
+PS2GL_HOT void
 glBindTexture (GLenum target, GLuint texture)
 {
     if (target != GL_TEXTURE_2D)

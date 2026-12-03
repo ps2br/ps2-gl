@@ -19,6 +19,10 @@ target_include_directories(ps2gl PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 
+# PS2GL_HOT functions are emitted in source order: the 2D path (glEnd, sprites)
+# stays next to the raylib/caller hot code in the instruction cache
+target_compile_options(ps2gl PRIVATE -fno-toplevel-reorder)
+
 target_link_libraries(ps2gl PRIVATE
     m
     math3d

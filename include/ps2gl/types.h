@@ -22,6 +22,17 @@
 
 #include <GL/gl.h>
 
+/**
+ * Functions run for every vertex or primitive are grouped in one section:
+ * contiguous, they can't evict each other from the 16 KB 2-way instruction
+ * cache of the EE, whatever the layout of the rest of the program.
+ */
+#if defined(_EE)
+#define PS2GL_HOT __attribute__ ((section (".text.hot.ps2gl")))
+#else
+#define PS2GL_HOT
+#endif
+
 typedef GLfloat PS2GL_3DCoords[3];
 typedef GLfloat PS2GL_2DCoords[2];
 typedef GLclampf PS2GL_Color[4];

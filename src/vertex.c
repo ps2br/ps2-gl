@@ -76,13 +76,13 @@ glVertex2i (GLint x, GLint y)
     PS2GL_PushVertex ((GLfloat)x, (GLfloat)y, 0.f);
 }
 
-void
+PS2GL_HOT void
 glVertex2f (GLfloat x, GLfloat y)
 {
     PS2GL_PushVertex (x, y, 0.f);
 }
 
-void
+PS2GL_HOT void
 glVertex3f (GLfloat x, GLfloat y, GLfloat z)
 {
     PS2GL_PushVertex (x, y, z);

@@ -68,7 +68,7 @@ mat4x4 *PS2GL_CurrentMatrix (void)
     return &gl.Matrix.ModelView;
 }
 
-void
+PS2GL_HOT void
 PS2GL_MatrixMultiply (mat4x4 out, const mat4x4 a, const mat4x4 b)
 {
     mat4x4_mul(out, a, b);
@@ -107,7 +107,7 @@ glLoadIdentity (void)
     }
 }
 
-void
+PS2GL_HOT void
 glPushMatrix (void)
 {
 
@@ -133,7 +133,7 @@ glPushMatrix (void)
     }
 }
 
-void
+PS2GL_HOT void
 glPopMatrix (void)
 {
     gl.Matrix.Serial++;
@@ -176,7 +176,7 @@ glMultMatrixf (const GLfloat *m)
     memcpy(*current, result, sizeof(result));
 }
 
-void
+PS2GL_HOT void
 glTranslatef (GLfloat x, GLfloat y, GLfloat z)
 {
     GLfloat m[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1 };

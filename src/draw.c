@@ -30,7 +30,7 @@
 #include "ps2gl/texture.h"
 #include "ps2gl/types.h"
 
-void
+PS2GL_HOT void
 glBegin (GLenum mode)
 {
     gl.Draw.VertexCount = 0;
@@ -109,12 +109,21 @@ static PS2GL_WindowMap wmap;
 static GLboolean wmapValid;
 static unsigned wmapSerial;
 
-static void
+static void PS2GL_UpdateWindowMapSlow (void);
+
+/** cheap check inlined in glEnd, the update is out of the hot section */
+static inline void
 PS2GL_UpdateWindowMap (void)
 {
     /** the viewport is part of the state serial */
     if (wmapValid && wmapSerial == gl.Draw.StateSerial)
         return;
+    PS2GL_UpdateWindowMapSlow ();
+}
+
+static void __attribute__ ((noinline))
+PS2GL_UpdateWindowMapSlow (void)
+{
     wmapValid = GL_TRUE;
     wmapSerial = gl.Draw.StateSerial;
 
@@ -154,11 +163,20 @@ static struct
     mat4x4 MVP;
 } mvpCache;
 
-static void
+static void PS2GL_UpdateMVPSlow (void);
+
+/** cheap check inlined in glEnd, the update is out of the hot section */
+static inline void
 PS2GL_UpdateMVP (void)
 {
     if (mvpCache.Valid && mvpCache.Serial == gl.Matrix.Serial)
         return;
+    PS2GL_UpdateMVPSlow ();
+}
+
+static void __attribute__ ((noinline))
+PS2GL_UpdateMVPSlow (void)
+{
 
     mvpCache.Serial = gl.Matrix.Serial;
     mat4x4_mul (mvpCache.MVP, gl.Matrix.Projection, gl.Matrix.ModelView);
@@ -202,7 +220,7 @@ PS2GL_ClipFlagsToOut (unsigned c)
 }
 
 /** Object space => clip space (+ window space when nothing is clipped) */
-static void
+PS2GL_HOT static void
 PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
 {
     static const float clipScale[4] __attribute__ ((aligned (16)))
@@ -292,7 +310,7 @@ PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
 #else
 
 /** Object space => clip space (+ window space when nothing is clipped) */
-static void
+PS2GL_HOT static void
 PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
 {
     mat4x4 m;
@@ -437,7 +455,7 @@ PS2GL_FaceMode (const PS2GL_Vertex *a, const PS2GL_Vertex *b,
 }
 
 /** Culling + rasterization of a triangle already in window space */
-static void
+PS2GL_HOT static void
 PS2GL_RasterTriangle (PS2GL_Vertex *a, PS2GL_Vertex *b, PS2GL_Vertex *c)
 {
     GLenum polygon_mode;
@@ -481,7 +499,7 @@ PS2GL_SameColor (const PS2GL_Vertex *a, const PS2GL_Vertex *b)
  * single GS sprite instead of two triangles (2D sprites, text, rectangles).
  * Returns GL_FALSE when the quad must be drawn as triangles.
  */
-static GLboolean
+PS2GL_HOT static GLboolean
 PS2GL_TryDrawSprite (PS2GL_XVertex *q)
 {
     if (!gl.Renderer->DrawSprite || (q[0].Out | q[1].Out | q[2].Out | q[3].Out))
@@ -551,7 +569,7 @@ PS2GL_TryDrawSprite (PS2GL_XVertex *q)
     return GL_TRUE;
 }
 
-static void
+PS2GL_HOT static void
 PS2GL_DrawTriangle (PS2GL_XVertex *xa, PS2GL_XVertex *xb, PS2GL_XVertex *xc)
 {
     /** fast paths: fully inside, or fully outside of the same plane */
@@ -628,7 +646,7 @@ PS2GL_DrawLine (PS2GL_XVertex *xa, PS2GL_XVertex *xb)
  * a sprite in one go, without the generic per vertex work. Quads that are
  * not screen aligned rectangles go through the generic path.
  */
-static void
+PS2GL_HOT static void
 PS2GL_DrawQuadsAffine (const PS2GL_Vertex *v, int n)
 {
     const mat4x4 *mvp = (const mat4x4 *)&mvpCache.MVP;
@@ -769,11 +787,20 @@ PS2GL_InvalidateDrawCaches (void)
     mvpCache.Valid = GL_FALSE;
 }
 
-static void
+static void PS2GL_ApplyRenderStateSlow (void);
+
+/** cheap check inlined in glEnd, the update is out of the hot section */
+static inline void
 PS2GL_ApplyRenderState (void)
 {
     if (appliedStateValid && appliedStateSerial == gl.Draw.StateSerial)
         return;
+    PS2GL_ApplyRenderStateSlow ();
+}
+
+static void __attribute__ ((noinline))
+PS2GL_ApplyRenderStateSlow (void)
+{
     appliedStateSerial = gl.Draw.StateSerial;
 
     PS2GL_RenderState s;
@@ -819,7 +846,7 @@ PS2GL_ApplyRenderState (void)
     appliedStateValid = GL_TRUE;
 }
 
-void
+PS2GL_HOT void
 glEnd (void)
 {
     int n = gl.Draw.VertexCount;

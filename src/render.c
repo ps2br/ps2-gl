@@ -580,7 +580,7 @@ GSKit_Prim (GSGLOBAL *gs, int prim, int gouraud, int textured)
 }
 
 /** Makes the texture resident in VRAM and selects it */
-static void
+PS2GL_HOT static void
 GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
 {
     PS2GL_RendererPlatform *p = self->Platform;
@@ -634,61 +634,7 @@ GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     p->Tex1 = tex1;
 }
 
-static void
-GSKit_DrawFilledTriangle (PS2GL_Renderer *self, GLenum shadeModel,
-                          PS2GL_Vertex *a, PS2GL_Vertex *b, PS2GL_Vertex *c)
-{
-    GSGLOBAL *gs = self->Platform->Gs;
-    /** OpenGL uses the last vertex as the provoking vertex */
-    u64 cc = GSKit_Color (c);
-    GLboolean flat = shadeModel == GL_FLAT;
-
-    /** 7 registers + 1 padding */
-    u64 *d = GSKit_Packet (gs, 4);
-    *d++ = GSKIT_GIF_TAG_REGLIST (8);
-    *d++ = R_PRIM | R_RGBAQ << 4 | R_XYZ2 << 8 | R_RGBAQ << 12
-           | R_XYZ2 << 16 | R_RGBAQ << 20 | R_XYZ2 << 24 | R_NOP << 28;
-    *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_TRIANGLE, !flat, 0);
-    *d++ = flat ? cc : GSKit_Color (a);
-    *d++ = GSKit_XYZ (self, a);
-    *d++ = flat ? cc : GSKit_Color (b);
-    *d++ = GSKit_XYZ (self, b);
-    *d++ = cc;
-    *d++ = GSKit_XYZ (self, c);
-    *d++ = 0;
-}
-
-static void
-GSKit_DrawFilledTexturedTriangle (PS2GL_Renderer *self, GLenum shadeModel,
-                                  PS2GL_Vertex *a, PS2GL_Vertex *b,
-                                  PS2GL_Vertex *c, PS2GL_ImplTexture *texture)
-{
-    GSGLOBAL *gs = self->Platform->Gs;
-
-    GSKit_UseTexture (self, texture);
-
-    u64 cc = GSKit_TexColor (c);
-    GLboolean flat = shadeModel == GL_FLAT;
-
-    /** 10 registers */
-    u64 *d = GSKit_Packet (gs, 5);
-    *d++ = GSKIT_GIF_TAG_REGLIST (10);
-    *d++ = R_PRIM | R_RGBAQ << 4 | R_UV << 8 | R_XYZ2 << 12 | R_RGBAQ << 16
-           | R_UV << 20 | R_XYZ2 << 24 | R_RGBAQ << 28 | R_UV << 32
-           | R_XYZ2 << 36;
-    *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_TRIANGLE, !flat, 1);
-    *d++ = flat ? cc : GSKit_TexColor (a);
-    *d++ = GSKit_TexUV (texture, a);
-    *d++ = GSKit_XYZ (self, a);
-    *d++ = flat ? cc : GSKit_TexColor (b);
-    *d++ = GSKit_TexUV (texture, b);
-    *d++ = GSKit_XYZ (self, b);
-    *d++ = cc;
-    *d++ = GSKit_TexUV (texture, c);
-    *d++ = GSKit_XYZ (self, c);
-}
-
-static void
+PS2GL_HOT static void
 GSKit_DrawSprite (PS2GL_Renderer *self, PS2GL_Vertex *a, PS2GL_Vertex *b,
                   PS2GL_ImplTexture *texture)
 {
@@ -718,6 +664,60 @@ GSKit_DrawSprite (PS2GL_Renderer *self, PS2GL_Vertex *a, PS2GL_Vertex *b,
     *d++ = GSKit_XYZ (self, a);
     *d++ = GSKit_TexUV (texture, b);
     *d++ = GSKit_XYZ (self, b);
+}
+
+PS2GL_HOT static void
+GSKit_DrawFilledTriangle (PS2GL_Renderer *self, GLenum shadeModel,
+                          PS2GL_Vertex *a, PS2GL_Vertex *b, PS2GL_Vertex *c)
+{
+    GSGLOBAL *gs = self->Platform->Gs;
+    /** OpenGL uses the last vertex as the provoking vertex */
+    u64 cc = GSKit_Color (c);
+    GLboolean flat = shadeModel == GL_FLAT;
+
+    /** 7 registers + 1 padding */
+    u64 *d = GSKit_Packet (gs, 4);
+    *d++ = GSKIT_GIF_TAG_REGLIST (8);
+    *d++ = R_PRIM | R_RGBAQ << 4 | R_XYZ2 << 8 | R_RGBAQ << 12
+           | R_XYZ2 << 16 | R_RGBAQ << 20 | R_XYZ2 << 24 | R_NOP << 28;
+    *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_TRIANGLE, !flat, 0);
+    *d++ = flat ? cc : GSKit_Color (a);
+    *d++ = GSKit_XYZ (self, a);
+    *d++ = flat ? cc : GSKit_Color (b);
+    *d++ = GSKit_XYZ (self, b);
+    *d++ = cc;
+    *d++ = GSKit_XYZ (self, c);
+    *d++ = 0;
+}
+
+PS2GL_HOT static void
+GSKit_DrawFilledTexturedTriangle (PS2GL_Renderer *self, GLenum shadeModel,
+                                  PS2GL_Vertex *a, PS2GL_Vertex *b,
+                                  PS2GL_Vertex *c, PS2GL_ImplTexture *texture)
+{
+    GSGLOBAL *gs = self->Platform->Gs;
+
+    GSKit_UseTexture (self, texture);
+
+    u64 cc = GSKit_TexColor (c);
+    GLboolean flat = shadeModel == GL_FLAT;
+
+    /** 10 registers */
+    u64 *d = GSKit_Packet (gs, 5);
+    *d++ = GSKIT_GIF_TAG_REGLIST (10);
+    *d++ = R_PRIM | R_RGBAQ << 4 | R_UV << 8 | R_XYZ2 << 12 | R_RGBAQ << 16
+           | R_UV << 20 | R_XYZ2 << 24 | R_RGBAQ << 28 | R_UV << 32
+           | R_XYZ2 << 36;
+    *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_TRIANGLE, !flat, 1);
+    *d++ = flat ? cc : GSKit_TexColor (a);
+    *d++ = GSKit_TexUV (texture, a);
+    *d++ = GSKit_XYZ (self, a);
+    *d++ = flat ? cc : GSKit_TexColor (b);
+    *d++ = GSKit_TexUV (texture, b);
+    *d++ = GSKit_XYZ (self, b);
+    *d++ = cc;
+    *d++ = GSKit_TexUV (texture, c);
+    *d++ = GSKit_XYZ (self, c);
 }
 
 PS2GL_Renderer *

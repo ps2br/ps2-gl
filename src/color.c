@@ -39,7 +39,7 @@ glColor4f (GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
     gl.Draw.CurrentColor[3] = alpha;
 }
 
-void
+PS2GL_HOT void
 glColor4ub (GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha)
 {
     /** i / 255.f computed once: the same values as the division, which is
