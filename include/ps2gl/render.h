@@ -63,6 +63,14 @@ struct ps2gl_renderer_t
     void (*SetDepthMask) (PS2GL_Renderer *, GLboolean flag);
     void (*SetDepthFunc) (PS2GL_Renderer *, GLenum func);
     void (*EnableDepthTest) (PS2GL_Renderer *, GLboolean enabled);
+
+    /** Enables/disables alpha blending with an OpenGL blend function pair */
+    void (*SetBlend) (PS2GL_Renderer *, GLboolean enabled, GLenum src,
+                      GLenum dst);
+
+    /** Enables/disables the alpha test, ref is in [0, 1] */
+    void (*SetAlphaTest) (PS2GL_Renderer *, GLboolean enabled, GLenum func,
+                          GLclampf ref);
     void (*DeInit) (PS2GL_Renderer *);
 
     /** Allocates the ImplTexture and fills Implementation-Specic data */
@@ -80,10 +88,29 @@ struct ps2gl_renderer_t
 
     u32 (*GetImplTextureSize) (PS2GL_ImplTexture *);
 
-    /** Send the Texture into PS2 VRAM and Frees from RAM */
+    /** Called once the image data has been written, the texture becomes
+     *  usable for drawing. The image stays in RAM (the renderer may upload
+     *  it to VRAM on demand) until DestroyImplTexture */
     void (*FinishImplTextureCreation) (PS2GL_Renderer *, PS2GL_ImplTexture *);
 
+    /** Image data (in RAM) of a finished texture, see AllocateImplTextureMem */
+    void *(*GetImplTextureMem) (PS2GL_ImplTexture *);
+
+    /** The image data changed, the renderer must use the new data */
+    void (*InvalidateImplTexture) (PS2GL_Renderer *, PS2GL_ImplTexture *);
+
+    /** Releases the texture: VRAM, image data and the ImplTexture itself */
+    void (*DestroyImplTexture) (PS2GL_Renderer *, PS2GL_ImplTexture *);
+
     void (*SetImplTextureFilter) (PS2GL_ImplTexture *, PS2GL_TextureFilter);
+
+    /**
+     * Vertices passed to the Draw* callbacks are already in window space:
+     * Coords[0..1] in pixels and Coords[2] is the depth in [0, 1]
+     * (0 = near, 1 = far), Color channels are in [0, 1].
+     */
+    void (*DrawLine) (PS2GL_Renderer *, GLenum shadeModel, PS2GL_Vertex *a,
+                      PS2GL_Vertex *b);
 
     void (*DrawFilledTriangle) (PS2GL_Renderer *, GLenum shadeModel,
                                 PS2GL_Vertex *a, PS2GL_Vertex *b,

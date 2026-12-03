@@ -42,6 +42,10 @@ typedef struct ps2gl_capabilities_t
     GLboolean Scissor : 1;
     GLboolean DepthBufferWriteEnable : 1;
     GLboolean DepthTest : 1;
+    GLboolean Blend : 1;
+    GLboolean CullFace : 1;
+    GLboolean Lighting : 1;
+    GLboolean AlphaTest : 1;
 
     /** TODO: implement all the OpenGL Capabilities */
 } __attribute__ ((packed)) PS2GL_Capabilities;

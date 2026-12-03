@@ -7,6 +7,40 @@
   We're focusing in implementing first the function required by RayLib  
   it doesn't means that we won't implement ALL opengl 1.1 subset, but it's not the focus.
 
+# Primitives
+  `glBegin`/`glDrawArrays`/`glDrawElements` support `GL_TRIANGLES`, `GL_TRIANGLE_STRIP`,
+  `GL_TRIANGLE_FAN`, `GL_QUADS`, `GL_QUAD_STRIP`, `GL_POLYGON`, `GL_LINES` and `GL_LINE_STRIP`.
+  `GL_POINTS` is not implemented yet.
+
+# Clipping
+  Primitives are clipped in clip space (Sutherland-Hodgman) against the near and
+  far planes and a guard band 4x the viewport size, so geometry crossing the camera
+  is cut instead of dropped and big triangles stay inside the coordinate range of the
+  GS. Everything inside the guard band is clipped per pixel by the GS scissor.
+
+# Building
+  ```sh
+  ./playstation.sh                                   # library, installs into $PS2SDK/ports
+  cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/ps2dev.cmake -DPS2GL_BUILD_SAMPLE=ON
+  cmake --build build                                # library + sample ELF
+  ```
+
+# Tests
+  The GL state machine can be tested on the host against a mock renderer:
+  ```sh
+  ./tests/host/run.sh
+  ```
+
+# Textures
+  Textures are managed by the gsKit texture manager: images stay in RAM and are
+  uploaded to VRAM when they are drawn, the VRAM of textures not used anymore is
+  reused, so all the textures don't need to fit in VRAM at the same time.
+  `glDeleteTextures` releases the VRAM right away and the RAM after the frame is drawn.
+
+# Known limitations
+  - The library is installed as `libps2gl.a`, the same name used by
+    [ps2dev/ps2gl](https://github.com/ps2dev/ps2gl), which ships with ps2sdk-ports.
+
 # TODO
     - [X] glClear
     - [X] glClearColor
@@ -42,7 +76,8 @@
   
     - [X] glPolygonMode
     - [X] glGetFloatv
-    - [ ] glReadPixels
+    - [ ] glReadPixels (stub, returns zeroed pixels)
+    - [ ] glGetTexImage (stub, returns zeroed pixels)
 
     - [X] glDrawArrays
     - [X] glDrawElements
@@ -51,17 +86,19 @@
     - [X] glColorPointer
     - [X] glVertexPointer
 
-    - [C] glDepthFunc
+    - [X] glDepthFunc (NEVER, ALWAYS, LESS, LEQUAL)
     - [X] glDepthMask
-    - [ ] glBlendFunc
-    - [ ] glCullFace
-    - [ ] glColorMask
-    - [ ] glScissor
+    - [X] glBlendFunc
+    - [X] glCullFace
+    - [X] glFrontFace
+    - [ ] glColorMask (stub)
+    - [X] glScissor
+    - [X] glAlphaFunc (GL_ALPHA_TEST, done by the GS)
     - [X] glGetString
     - [X] glHint
     - [X] glShadeModel
-    - [ ] glClearDepth
-    - [ ] glPixelStorei
+    - [X] glClearDepth
+    - [ ] glPixelStorei (stub)
     
     - [X] glGenTextures
     - [X] glTexImage2D
@@ -70,4 +107,7 @@
     - [X] glBindTexture
     - [X] glTexCoordPointer
     - [X] glDeleteTextures
-    - [ ] glTexSubImage2D
+    - [X] glTexSubImage2D
+    - [X] glLineWidth / glPointSize (stored only)
+    - [X] glLoadMatrixf
+    - [X] glIsEnabled

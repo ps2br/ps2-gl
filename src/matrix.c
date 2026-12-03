@@ -57,8 +57,13 @@ PS2GL_TransformVertex(float x, float y, float z,
 
 mat4x4 *PS2GL_CurrentMatrix (void)
 {
+    /** scratch matrix while GL_TEXTURE is selected (not implemented) */
+    static mat4x4 texture;
+
     if (gl.Matrix.Mode == GL_PROJECTION)
         return &gl.Matrix.Projection;
+    if (gl.Matrix.Mode == GL_TEXTURE)
+        return &texture;
 
     return &gl.Matrix.ModelView;
 }
@@ -77,6 +82,14 @@ glMatrixMode (GLenum mode)
     case GL_MODELVIEW:
     case GL_PROJECTION:
         gl.Matrix.Mode = mode;
+        break;
+    case GL_TEXTURE:
+        /** TODO: texture matrix, operations on it are ignored */
+        gl.Matrix.Mode = mode;
+        break;
+    default:
+        gl.CurrentError = GL_INVALID_ENUM;
+        break;
     }
 }
 
@@ -99,11 +112,21 @@ glPushMatrix (void)
 
     if (gl.Matrix.Mode == GL_MODELVIEW)
     {
+        if (gl.Matrix.ModelViewTop >= PS2GL_MATRIX_STACK_MAX)
+        {
+            gl.CurrentError = GL_STACK_OVERFLOW;
+            return;
+        }
         memcpy (gl.Matrix.ModelViewStack[gl.Matrix.ModelViewTop++],
                 gl.Matrix.ModelView, sizeof (GLfloat) * 16);
     }
     else if (gl.Matrix.Mode == GL_PROJECTION)
     {
+        if (gl.Matrix.ProjectionTop >= PS2GL_MATRIX_STACK_MAX)
+        {
+            gl.CurrentError = GL_STACK_OVERFLOW;
+            return;
+        }
         memcpy (gl.Matrix.ProjectionStack[gl.Matrix.ProjectionTop++],
                 gl.Matrix.Projection, sizeof (GLfloat) * 16);
     }
@@ -114,12 +137,22 @@ glPopMatrix (void)
 {
     if (gl.Matrix.Mode == GL_MODELVIEW)
     {
+        if (gl.Matrix.ModelViewTop <= 0)
+        {
+            gl.CurrentError = GL_STACK_UNDERFLOW;
+            return;
+        }
         memcpy (gl.Matrix.ModelView,
                 gl.Matrix.ModelViewStack[--gl.Matrix.ModelViewTop],
                 sizeof (GLfloat) * 16);
     }
     else if (gl.Matrix.Mode == GL_PROJECTION)
     {
+        if (gl.Matrix.ProjectionTop <= 0)
+        {
+            gl.CurrentError = GL_STACK_UNDERFLOW;
+            return;
+        }
         memcpy (gl.Matrix.Projection,
                 gl.Matrix.ProjectionStack[--gl.Matrix.ProjectionTop],
                 sizeof (GLfloat) * 16);
@@ -159,6 +192,13 @@ glScalef (GLfloat x, GLfloat y, GLfloat z)
 void
 glRotatef (GLfloat angle, GLfloat x, GLfloat y, GLfloat z)
 {
+    GLfloat len = sqrtf (x * x + y * y + z * z);
+    if (len == 0.f)
+        return;
+    x /= len;
+    y /= len;
+    z /= len;
+
     GLfloat rad = angle * 0.0174532925f;
     GLfloat c = cosf (rad);
     GLfloat s = sinf (rad);
@@ -226,4 +266,10 @@ glFrustum (GLdouble left, GLdouble right, GLdouble bottom, GLdouble top,
     m[14] = -(2.0f * zfar * znear) / (zfar - znear);
 
     glMultMatrixf (m);
+}
+
+void
+glLoadMatrixf (const GLfloat *m)
+{
+    memcpy (*PS2GL_CurrentMatrix (), m, sizeof (mat4x4));
 }

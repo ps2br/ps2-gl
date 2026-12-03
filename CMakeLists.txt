@@ -15,7 +15,9 @@ add_library(ps2gl
     src/texture.c
     src/render.c)
 
-target_include_directories(ps2gl PRIVATE include/)
+target_include_directories(ps2gl PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
 
 target_link_libraries(ps2gl PRIVATE
     m
@@ -30,3 +32,8 @@ install(
 install(
     DIRECTORY include/
     DESTINATION include)
+
+option(PS2GL_BUILD_SAMPLE "Build the sample against the in-tree library" OFF)
+if (PS2GL_BUILD_SAMPLE)
+    add_subdirectory(sample)
+endif ()

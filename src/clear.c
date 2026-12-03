@@ -46,15 +46,30 @@ glClearColor (GLclampf r, GLclampf g, GLclampf b, GLclampf a)
     if (a > 1.f)
         a = 1.f;
 
-    gl.Draw.CurrentColor[0] = r;
-    gl.Draw.CurrentColor[1] = g;
-    gl.Draw.CurrentColor[2] = b;
-    gl.Draw.CurrentColor[3] = a;
+    gl.Draw.ClearColor[0] = r;
+    gl.Draw.ClearColor[1] = g;
+    gl.Draw.ClearColor[2] = b;
+    gl.Draw.ClearColor[3] = a;
+}
+
+void
+glClearDepth (GLclampd depth)
+{
+    if (depth < 0.0)
+        depth = 0.0;
+    if (depth > 1.0)
+        depth = 1.0;
+
+    /** TODO: the gsKit clear always resets the depth to the far plane */
+    gl.Draw.ClearDepth = depth;
 }
 
 void
 glClear (GLbitfield mask)
 {
-    if (mask & GL_COLOR_BUFFER_BIT)
-        gl.Renderer->ClearColor (gl.Renderer, gl.Draw.CurrentColor);
+    /** NOTE: gsKit_clear also resets the depth buffer to the far plane,
+     *  so GL_DEPTH_BUFFER_BIT is honoured together with the color.
+     *  TODO: clear only the depth buffer */
+    if (mask & (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT))
+        gl.Renderer->ClearColor (gl.Renderer, gl.Draw.ClearColor);
 }
