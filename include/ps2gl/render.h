@@ -161,6 +161,16 @@ struct ps2gl_renderer_t
      *  size of the screen. Returns GL_FALSE when not supported */
     GLboolean (*MakeScreenTexture) (PS2GL_Renderer *, PS2GL_ImplTexture *,
                                     int *width, int *height);
+
+    /** Optional (GL_PS2_channel_lut): draws the [sx, sx + width) x
+     *  [sy, sy + height) pixels of a render target or screen texture at
+     *  (dx, dy) of the current target as luts[0][R] + luts[1][G] + luts[2][B]
+     *  (colors in the texel format: alpha 0x80 = 1.0). Pixel coordinates
+     *  from the top-left corner of the buffers. Returns GL_FALSE when the
+     *  texture can't be read that way */
+    GLboolean (*DrawChannelLut) (PS2GL_Renderer *, PS2GL_ImplTexture *,
+                                 const u32 *const luts[3], int sx, int sy,
+                                 int width, int height, int dx, int dy);
 };
 
 /** Inits a gsKit implementation of PS2GL Renderer */

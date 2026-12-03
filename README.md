@@ -107,7 +107,7 @@
   `GL_TRUE`, like OpenGL (ZMSK of the GS Z buffer register follows both).
 
 # PS2 extensions
-  `<ps2gl/ps2ext.h>` (included by `<ps2gl/context.h>`) adds two extensions, listed in
+  `<ps2gl/ps2ext.h>` (included by `<ps2gl/context.h>`) adds three extensions, listed in
   `GL_EXTENSIONS`, for screen effects made of GS operations (used by raylib to run its
   shaders as PS2 effects):
   - `GL_PS2_screen_texture`: `glTexImageScreenPS2(GL_TEXTURE_2D)` makes the bound
@@ -117,10 +117,17 @@
     rectangle (x, y, width, height in pixels from the top-left corner of the buffer
     drawn into) covered by what was drawn in between, so an effect only works on it.
     Nothing is tracked, at no cost, outside of them.
+  - `GL_PS2_channel_lut`: color effects that mix the channels (grayscale, sepia,
+    color matrices, negative, posterization). `glChannelLutPS2(GL_RED, table)` sets
+    256 RGBA colors per source channel, `glDrawChannelLutPS2(sx, sy, w, h, dx, dy)`
+    draws a rectangle of the bound texture (a 32/24-bit render target or the screen
+    texture) as `table_red[R] + table_green[G] + table_blue[B]`. The GS reads the
+    image as an 8-bit indexed texture (one byte of a pixel per texel): 3 passes of
+    small sprites, no CPU work on the pixels.
 
-  The GS samples textures near the top-left corner of each pixel, not at its center:
-  to copy or scale an image without moving it, move the texture coordinates by 3/4
-  of a destination pixel (measured on PCSX2).
+  Texture sampling follows OpenGL: ps2-gl moves the geometry by half a pixel (the GS
+  samples at the top-left corner of a pixel, OpenGL at its center), so a 1:1 copy of
+  a texture is exact, filtered or not, and scaling stays centered.
 
 # Known limitations
   - The library is installed as `libps2gl.a`, the same name used by

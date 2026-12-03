@@ -160,3 +160,79 @@ glEndBoundsPS2 (GLint *rect)
     rect[3] = y1 - y0;
     return GL_TRUE;
 }
+
+/** GL_PS2_channel_lut */
+static u32 channelLuts[3][256];
+static GLboolean channelLutsInit;
+
+static void
+PS2GL_InitChannelLuts (void)
+{
+    if (channelLutsInit)
+        return;
+    channelLutsInit = GL_TRUE;
+    for (int i = 0; i < 256; i++)
+    {
+        channelLuts[0][i] = (u32)i | 0x80u << 24;
+        channelLuts[1][i] = (u32)i << 8;
+        channelLuts[2][i] = (u32)i << 16;
+    }
+}
+
+void
+glChannelLutPS2 (GLenum channel, const GLubyte *table)
+{
+    int ch = channel == GL_RED ? 0 : channel == GL_GREEN ? 1
+                                 : channel == GL_BLUE  ? 2
+                                                       : -1;
+    if (ch < 0)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+    if (!table)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+    PS2GL_InitChannelLuts ();
+    for (int i = 0; i < 256; i++)
+    {
+        const GLubyte *c = table + i * 4;
+        /** alpha 0x80 = 1.0 in the GS */
+        channelLuts[ch][i] = (u32)c[0] | (u32)c[1] << 8 | (u32)c[2] << 16
+                             | (u32)((c[3] * 128 + 127) / 255) << 24;
+    }
+}
+
+void
+glDrawChannelLutPS2 (GLint sx, GLint sy, GLsizei width, GLsizei height,
+                     GLint dx, GLint dy)
+{
+    if (width < 0 || height < 0)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+    PS2GL_Texture *tex = gl.Tex.BoundTexture
+                             ? &gl.Tex.Textures[gl.Tex.BoundTexture]
+                             : NULL;
+    if (!gl.Renderer->DrawChannelLut || !tex || !tex->ImplTexture
+        || (!tex->IsRenderTarget && !tex->IsScreenTexture))
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+    if (width == 0 || height == 0)
+        return;
+
+    PS2GL_InitChannelLuts ();
+    const u32 *const luts[3]
+        = { channelLuts[0], channelLuts[1], channelLuts[2] };
+    if (!gl.Renderer->DrawChannelLut (gl.Renderer, tex->ImplTexture, luts, sx,
+                                      sy, width, height, dx, dy))
+        gl.CurrentError = GL_INVALID_OPERATION;
+
+    /** the renderer state changed behind the cached one */
+    PS2GL_InvalidateDrawCaches ();
+}

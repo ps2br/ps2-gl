@@ -76,6 +76,8 @@ struct ps2gl_renderer_platform_t
     /** VRAM of the render targets, by address, between the frame/Z
      *  buffers and the VRAM of the texture manager */
     GSKit_VramBlock *VramBlocks;
+    /** the 3 CLUTs of GL_PS2_channel_lut */
+    GSKit_VramBlock *LutBlock;
 };
 
 static void GSKit_FreePendingTextures (PS2GL_Renderer *self);
@@ -737,6 +739,209 @@ GSKit_MakeRenderTarget (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     return GL_TRUE;
 }
 
+
+/**
+ * GL_PS2_channel_lut: the GS can't move a color channel into another one,
+ * but it can read a 32-bit buffer as an 8-bit indexed (PSMT8) texture: each
+ * texel is then one byte (R, G, B or A) of a pixel, and the CLUT turns it
+ * into any color. Three passes (R, G, B bytes through their own CLUT, added)
+ * give out = lutR[R] + lutG[G] + lutB[B]: grayscale, sepia, color matrices,
+ * negative, posterization...
+ *
+ * Where the bytes of a PSMCT32 pixel land in PSMT8 (both formats share the
+ * page and block arrangement; a 64x32 CT32 page is a 128x64 T8 page, an 8x8
+ * CT32 block a 16x16 T8 block). In a block, CT32 rows 2c and 2c+1 are the
+ * T8 rows 4c..4c+3:
+ *   row 4c + r      x 0..7: R of pixels x of row 2c + r, x 8..15: B
+ *   row 4c + 2 + r  x 0..7: G of pixels x,                x 8..15: A
+ * with the two 4 pixel halves swapped for R/B in odd columns c and for G/A
+ * in even ones. So each 8x2 pixel cell of a channel is one or two sprites.
+ */
+#define GSKIT_LUT_TILE_W 512 /** T8 textures are at most 1024 texels wide */
+#define GSKIT_LUT_TILE_H 32  /** one CT32 page row */
+
+static u64 *
+GSKit_PacketSafe (GSGLOBAL *gs, int qwords)
+{
+    /** big effects can fill the drawing queue: send it to the GS first */
+    GSQUEUE *q = gs->CurQueue;
+    if ((u8 *)q->pool_cur + (qwords + 8) * 16 >= (u8 *)q->pool_max[q->dbuf])
+        gsKit_queue_exec (gs);
+    return GSKit_Packet (gs, qwords);
+}
+
+/** Sprites of channel ch (0 R, 1 G, 2 B) for the pixels [x0, x1) x [y0, y1)
+ *  of a tile (coordinates in the tile), d = NULL counts them */
+static int
+GSKit_LutSprites (u64 *d, int ch, int x0, int y0, int x1, int y1, int ox,
+                  int oy)
+{
+    int count = 0;
+    for (int y = y0 & ~1; y < y1; y += 2)
+    {
+        int ya = y < y0 ? y0 : y, yb = y + 2 > y1 ? y1 : y + 2;
+        int c = (y & 7) >> 1;
+        int ty = (y >> 3) * 16 + c * 4 + (ch == 1 ? 2 : 0) + (ya - y);
+        int swap = (ch == 1) ? !(c & 1) : (c & 1);
+
+        for (int x = x0 & ~7; x < x1; x += 8)
+        {
+            int tx = (x >> 6) * 128 + ((x & 63) >> 3) * 16 + (ch == 2 ? 8 : 0);
+            for (int h = 0; h < 2; h++)
+            {
+                /** half h (4 pixels) of the cell reads texels of half h^swap */
+                int xa = x + h * 4, xb = xa + 4;
+                if (xa < x0)
+                    xa = x0;
+                if (xb > x1)
+                    xb = x1;
+                if (xa >= xb)
+                    continue;
+                count++;
+                if (!d)
+                    continue;
+                int u = tx + ((h ^ swap) * 4) + (xa - x - h * 4);
+                d[0] = GS_SETREG_UV (u * 16 + 8, ty * 16 + 8);
+                d[1] = GS_SETREG_XYZ2 ((ox + xa) << 4, (oy + ya) << 4, 0);
+                d[2] = GS_SETREG_UV ((u + xb - xa) * 16 + 8,
+                                     (ty + yb - ya) * 16 + 8);
+                d[3] = GS_SETREG_XYZ2 ((ox + xb) << 4, (oy + yb) << 4, 0);
+                d += 4;
+            }
+        }
+    }
+    return count;
+}
+
+static GLboolean
+GSKit_DrawChannelLut (PS2GL_Renderer *self, PS2GL_ImplTexture *src,
+                      const u32 *const luts[3], int sx, int sy, int width,
+                      int height, int dx, int dy)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+    GSTEXTURE *t = &src->Gs;
+
+    if (t->PSM != GS_PSM_CT32 && t->PSM != GS_PSM_CT24)
+        return GL_FALSE;
+    if (!src->Block && !src->Screen)
+        return GL_FALSE;
+
+    /** 3 CLUTs of 256 colors (16x16 CT32), kept in reserved VRAM */
+    if (!p->LutBlock)
+    {
+        p->LutBlock = GSKit_AllocVram (self, 3 * 1024);
+        if (!p->LutBlock)
+            return GL_FALSE;
+    }
+
+    u32 vram = src->Screen ? gs->ScreenBuffer[gs->ActiveBuffer & 1] : t->Vram;
+    int sx1 = sx + width, sy1 = sy + height;
+    if (sx < 0)
+        sx = 0;
+    if (sy < 0)
+        sy = 0;
+    if (sx1 > t->Width)
+        sx1 = t->Width;
+    if (sy1 > t->Height)
+        sy1 = t->Height;
+    if (sx >= sx1 || sy >= sy1)
+        return GL_TRUE;
+    int ox = (dx - sx) + (gs->OffsetX >> 4), oy = (dy - sy) + (gs->OffsetY >> 4);
+
+    /** upload the CLUTs (PSMT8 CLUTs swap entries 8-15 and 16-23 of each
+     *  group of 32) */
+    for (int ch = 0; ch < 3; ch++)
+    {
+        u32 cbp = p->LutBlock->Start + ch * 1024;
+        u64 *d = GSKit_PacketSafe (gs, 4);
+        *d++ = GIF_TAG_AD (4);
+        *d++ = GIF_AD;
+        *d++ = GS_SETREG_BITBLTBUF (0, 0, 0, cbp / 256, 1, GS_PSM_CT32);
+        *d++ = GS_BITBLTBUF;
+        *d++ = GS_SETREG_TRXPOS (0, 0, 0, 0, 0);
+        *d++ = GS_TRXPOS;
+        *d++ = GS_SETREG_TRXREG (16, 16);
+        *d++ = GS_TRXREG;
+        *d++ = GS_SETREG_TRXDIR (0);
+        *d++ = GS_TRXDIR;
+
+        d = GSKit_PacketSafe (gs, 64);
+        *d++ = GIF_TAG (64, 1, 0, 0, GSKIT_GIF_FLG_IMAGE, 0);
+        *d++ = 0;
+        u32 *clut = (u32 *)d;
+        for (int i = 0; i < 256; i++)
+            clut[(i & ~0x18) | ((i & 0x08) << 1) | ((i & 0x10) >> 1)]
+                = luts[ch][i];
+    }
+
+    u64 *d = GSKit_PacketSafe (gs, 6);
+    *d++ = GIF_TAG_AD (6);
+    *d++ = GIF_AD;
+    *d++ = 0;
+    *d++ = GS_TEXFLUSH;
+    *d++ = GS_SETREG_TEX1 (0, 0, 0, 0, 0, 0, 0); /** nearest */
+    *d++ = GS_TEX1_1 + gs->PrimContext;
+    *d++ = 0; /** repeat */
+    *d++ = GS_CLAMP_1 + gs->PrimContext;
+    *d++ = GS_SETREG_ALPHA (0, 2, 2, 1, 0x80); /** Cs + Cd */
+    *d++ = GS_ALPHA_1 + gs->PrimContext;
+    *d++ = GS_SETREG_RGBAQ (0x80, 0x80, 0x80, 0x80, 0);
+    *d++ = GS_RGBAQ;
+    *d++ = 0;
+    *d++ = 0x7f; /** NOP */
+
+    for (int ch = 0; ch < 3; ch++)
+    {
+        u32 cbp = p->LutBlock->Start + ch * 1024;
+        /** tiles of up to 8x1 pages: the texture starts at their page */
+        for (int ty = sy & ~(GSKIT_LUT_TILE_H - 1); ty < sy1;
+             ty += GSKIT_LUT_TILE_H)
+            for (int tx = sx & ~63; tx < sx1; tx += GSKIT_LUT_TILE_W)
+            {
+                int x0 = sx > tx ? sx - tx : 0, y0 = sy > ty ? sy - ty : 0;
+                int x1 = sx1 - tx, y1 = sy1 - ty;
+                if (x1 > GSKIT_LUT_TILE_W)
+                    x1 = GSKIT_LUT_TILE_W;
+                if (y1 > GSKIT_LUT_TILE_H)
+                    y1 = GSKIT_LUT_TILE_H;
+                u32 tbp = vram / 256
+                          + ((ty / 32) * t->TBW + tx / 64) * 32;
+
+                d = GSKit_PacketSafe (gs, 2);
+                *d++ = GIF_TAG_AD (2);
+                *d++ = GIF_AD;
+                *d++ = GS_SETREG_TEX0 (tbp, t->TBW * 2, GS_PSM_T8, 10, 6, 1,
+                                       1 /** decal */, cbp / 256,
+                                       GS_PSM_CT32, 0, 0,
+                                       GS_CLUT_STOREMODE_LOAD);
+                *d++ = GS_TEX0_1 + gs->PrimContext;
+                *d++ = GS_SETREG_PRIM (GS_PRIM_PRIM_SPRITE, 0, 1, 0,
+                                       ch > 0, 0, 1, gs->PrimContext, 0);
+                *d++ = GS_PRIM;
+
+                int n = GSKit_LutSprites (NULL, ch, x0, y0, x1, y1,
+                                          ox + tx, oy + ty);
+                if (n > 0)
+                {
+                    d = GSKit_PacketSafe (gs, n * 2);
+                    *d++ = (u64)n | 1ull << 15
+                           | (u64)GSKIT_GIF_FLG_REGLIST << 58 | 4ull << 60;
+                    *d++ = (u64)GS_UV | (u64)GS_XYZ2 << 4 | (u64)GS_UV << 8
+                           | (u64)GS_XYZ2 << 12;
+                    GSKit_LutSprites (d, ch, x0, y0, x1, y1, ox + tx,
+                                      oy + ty);
+                }
+            }
+    }
+
+    /** the cached texture and blending registers were changed */
+    p->Tex0 = p->Tex1 = p->Clamp = 0;
+    p->Tex0Texture = NULL;
+    gs->PrimAlpha = ~0ull;
+    return GL_TRUE;
+}
+
 static GLboolean
 GSKit_MakeScreenTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture,
                          int *width, int *height)
@@ -991,12 +1196,19 @@ GSKit_Packet (GSGLOBAL *gs, int qwords)
     return gsKit_heap_alloc (gs, qwords, qwords * 16, GIF_AD);
 }
 
+/** OpenGL samples pixels at their center (x + 0.5), the GS at their top-left
+ *  corner: moving the geometry by half a pixel (8 in 12.4 fixed point)
+ *  makes both the covered pixels and the interpolated texture coordinates
+ *  match OpenGL (a 1:1 sprite then shows texel x at pixel x) */
+#define GSKIT_PIXEL_CENTER 8
+
 static inline u64
 GSKit_XYZ (PS2GL_Renderer *self, const PS2GL_Vertex *v)
 {
     GSGLOBAL *gs = self->Platform->Gs;
-    return GS_SETREG_XYZ2 (gsKit_float_to_int_x (gs, v->Coords[0]),
-                           gsKit_float_to_int_y (gs, v->Coords[1]),
+    return GS_SETREG_XYZ2 (
+        gsKit_float_to_int_x (gs, v->Coords[0]) - GSKIT_PIXEL_CENTER,
+        gsKit_float_to_int_y (gs, v->Coords[1]) - GSKIT_PIXEL_CENTER,
                            GSKit_DepthToZ (self, v->Coords[2]));
 }
 
@@ -1240,6 +1452,7 @@ PS2GL_InitGSKitRenderer (void)
     self->MakeRenderTarget = GSKit_MakeRenderTarget;
     self->SetRenderTarget = GSKit_SetRenderTarget;
     self->MakeScreenTexture = GSKit_MakeScreenTexture;
+    self->DrawChannelLut = GSKit_DrawChannelLut;
 
     return self;
 }

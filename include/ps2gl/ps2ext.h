@@ -53,4 +53,28 @@ void glBeginBoundsPS2 (void);
  *  nothing was drawn */
 GLboolean glEndBoundsPS2 (GLint *rect);
 
+/**
+ * GL_PS2_channel_lut: color effects that mix the channels (grayscale,
+ * sepia, color matrices, negative, posterization...). Each source channel
+ * goes through a table of 256 colors and the three colors are added:
+ *   out = lut_red[R] + lut_green[G] + lut_blue[B]   (clamped to 255)
+ * The GS reads the 32-bit source as an 8-bit indexed texture, one byte per
+ * texel, so this only takes 3 passes of small sprites.
+ */
+#define GL_PS2_channel_lut 1
+
+/** channel: GL_RED, GL_GREEN or GL_BLUE. table: 256 RGBA colors (1024
+ *  bytes), the alpha of the result comes from the tables too. The default
+ *  tables keep the colors (red: (i, 0, 0, 0), ...; alpha 255 in red) */
+void glChannelLutPS2 (GLenum channel, const GLubyte *table);
+
+/** Draws the pixels [sx, sx + width) x [sy, sy + height) of the bound
+ *  texture at (dx, dy) of the buffer drawn into, through the tables. The
+ *  texture must be a render target or the screen texture, 32 or 24 bits
+ *  (else GL_INVALID_OPERATION), and must not be the buffer drawn into.
+ *  Coordinates are pixels from the top-left corner of the buffers. The
+ *  destination is replaced (no blending, depth or alpha test) */
+void glDrawChannelLutPS2 (GLint sx, GLint sy, GLsizei width, GLsizei height,
+                          GLint dx, GLint dy);
+
 #endif

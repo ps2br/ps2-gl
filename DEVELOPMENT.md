@@ -110,21 +110,44 @@ Listed in `GL_EXTENSIONS`, used by raylib to run its shaders as GS effects:
   rectangle covered by what was drawn in between. It swaps the renderer draw
   functions for tracking wrappers only while active: zero cost otherwise.
 
+- `GL_PS2_channel_lut`: per-channel color tables, `out = lutR[R] + lutG[G] + lutB[B]`
+  (details below). Covers every color matrix (grayscale, sepia, tint, swap) plus
+  any per-channel curve (negative, posterization, gamma).
+
 raylib builds bloom, blur and pixelizer from these plus render targets and
 additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 
 ## GS facts learned the hard way
 
-- **Texture sampling position**: the GS samples near the top-left corner of the
-  pixel, not its center. A bilinear 1:1 copy moved the image ~0.25 px right/down
-  and blurred it; after a few passes it drifts visibly. Measured on PCSX2 (native
-  640x448 capture of 1-pixel lines): moving the texture coordinates by
-  3/4 of a destination pixel (`u += 0.75 * srcWidth / dstWidth`) makes 1:1
-  copies exact and keeps 2x down/up scaling centered. To confirm on hardware.
+- **Pixel center**: OpenGL samples a pixel at its center, the GS at its top-left
+  corner. Before the fix every textured draw was shifted: a 1:1 copy moved the
+  image by one pixel right/down (nearest) or blurred it (bilinear), and the last
+  row/column of a sprite was lost. ps2-gl now moves all vertex XY by -0.5 px
+  (`GSKIT_PIXEL_CENTER`, -8 in 12.4 fixed point) in `render.c`. Measured on PCSX2
+  (native capture): 1:1 copies are exact (0 mismatched pixels, nearest and
+  bilinear), 2x down is an exact average, 2x up is centered, chains of copies
+  don't drift. Untextured fills cover the same pixels as before (the GS fills
+  pixel centers inside the shape, the edges just move to the OpenGL rule).
+  The earlier workaround (moving texture coordinates by 3/4 px in raylib) is gone.
+  To confirm on hardware.
 - **Downsampling**: one bilinear sample at the corner of 4 texels is their exact
   average, so reduce 2x per pass. A single 4x pass skips 3/4 of the pixels.
 - **Texture coordinates are clamped per vertex** in the sprite path: offsetting a
   whole quad's coordinates past the image stretches it instead of moving it.
+- **Channel shuffle** (`GL_PS2_channel_lut`): a CT32/CT24 buffer read as PSMT8
+  with TBW = 2*FBW gives each byte of a pixel its own texel. The block layouts
+  match: a 64x32 CT32 page is a 128x64 T8 page, an 8x8 CT32 block a 16x16 T8 block.
+  In a block, CT32 rows 2c and 2c+1 become T8 rows 4c..4c+3: row 4c+r holds R of
+  pixels 0..7 of row 2c+r at x 0..7 and B at x 8..15; row 4c+2+r holds G and A
+  the same way. Groups of 4 pixels are swapped: R/B halves on odd c, G/A halves on
+  even c. So one channel is drawn as sprites 4 pixels wide, 1 high, sampling
+  nearest. Verified pixel exact on PCSX2. The CLUT is CT32 16x16 (CSM1, entries
+  swizzled `(i & ~0x18) | (i & 8) << 1 | (i & 0x10) >> 1`); the three passes are
+  R (replace), G and B (additive, `ALPHA(0,2,2,1,0x80)` i.e. Cs + Cd).
+  TW is limited to 1024, so the source is cut into page-aligned tiles of at most
+  512x32 pixels whose TBP0 is the tile page. The sprites are sent with REGLIST
+  packets and the queue is flushed mid-frame when it fills (big rectangles are
+  ~60k sprites).
 - **TEXA** is (0, 0, 0x80): CT24 textures read alpha 0.
 - **VRAM budget**: CT24 + Z32 double buffered at 640x448 leaves ~736 KB. A
   full-screen CT32 target (1.12 MB) doesn't fit, a CT16 one (573 KB) does.
@@ -136,7 +159,7 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 
 - Host tests: `PS2SDK=... sh tests/host/run.sh` builds every `src/*.c` except
   `render.c` against a mock renderer (state machine, textures, palettes,
-  framebuffers, extensions, wrap modes).
+  framebuffers, extensions, wrap modes, blend equation, channel tables).
 - CI (`.github/workflows/build.yml`): builds ps2-gs from the same branch (or its
   default), the library and the sample in the ps2dev container, then runs the
   sample on PCSX2 (software renderer) and checks pixel colors of the screenshot
@@ -150,8 +173,7 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 - `BLEND_MULTIPLIED` and `BLEND_ALPHA_PREMULTIPLY`: would need two passes or a
   different formula (e.g. multiply as destination * source alpha with the color
   moved to alpha).
-- Color effects (grayscale, sepia, tint) for shaders: possible with the CLUT
-  channel trick (read the frame as an 8-bit indexed texture).
 - `glReadPixels` for real (`TakeScreenshot()`).
 - VU1 rendering for heavy 3D scenes, decided after the real hardware numbers.
-- Confirm the 3/4 pixel sampling offset on a real console.
+- Confirm the pixel center fix and the channel shuffle on a real console.
+- `GL_PS2_channel_lut` cost on hardware (one sprite per 4 pixels per channel).

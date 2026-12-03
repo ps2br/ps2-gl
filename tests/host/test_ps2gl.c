@@ -32,6 +32,8 @@ static PS2GL_ImplTexture *rtarget; static int nsettarget;
 static GLboolean MRT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){if(t->psm!=PS2GL_PSM_32)return GL_FALSE;t->rt=1;free(t->mem);t->mem=NULL;return GL_TRUE;}
 static void SRT(PS2GL_Renderer*r,PS2GL_ImplTexture*t){rtarget=t;nsettarget++;}
 static GLboolean MST(PS2GL_Renderer*r,PS2GL_ImplTexture*t,int*w,int*h){free(t->mem);t->mem=NULL;t->w=*w=640;t->h=*h=448;t->rt=2;return GL_TRUE;}
+static int nlut, lsx, ldx, lw; static u32 lred[256];
+static GLboolean DCL(PS2GL_Renderer*r,PS2GL_ImplTexture*t,const u32*const l[3],int sx,int sy,int w,int h,int dx,int dy){nlut++;lsx=sx;ldx=dx;lw=w;memcpy(lred,l[0],sizeof lred);return GL_TRUE;}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
  PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;r.SetImplTexturePalette=SP;
@@ -276,6 +278,23 @@ int main(){ int fails=0;
    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT); CHECK(wt->ImplTexture->wrap==2);
    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x1234); CHECK(glGetError()==GL_INVALID_ENUM && wt->ImplTexture->wrap==2);
    glDeleteTextures(1,&tex); r.SetImplTextureWrap=NULL;
+   /* channel LUT */
+   GLubyte lut[256*4]; for(int i=0;i<256;i++){lut[i*4]=255-i;lut[i*4+1]=0;lut[i*4+2]=0;lut[i*4+3]=255;}
+   glGetError(); glChannelLutPS2(GL_ALPHA,lut); CHECK(glGetError()==GL_INVALID_ENUM);
+   glChannelLutPS2(GL_RED,NULL); CHECK(glGetError()==GL_INVALID_VALUE);
+   glChannelLutPS2(GL_RED,lut); CHECK(glGetError()==GL_NO_ERROR);
+   glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,4,4,0,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+   glDrawChannelLutPS2(0,0,4,4,0,0); CHECK(glGetError()==GL_INVALID_OPERATION); /* not a target */
+   r.MakeScreenTexture=MST; glTexImageScreenPS2(GL_TEXTURE_2D);
+   glDrawChannelLutPS2(0,0,4,4,0,0); CHECK(glGetError()==GL_INVALID_OPERATION); /* no renderer support */
+   r.DrawChannelLut=DCL;
+   glDrawChannelLutPS2(0,0,-1,4,0,0); CHECK(glGetError()==GL_INVALID_VALUE && nlut==0);
+   glDrawChannelLutPS2(0,0,0,4,0,0); CHECK(glGetError()==GL_NO_ERROR && nlut==0);
+   glDrawChannelLutPS2(8,0,32,16,100,0); CHECK(glGetError()==GL_NO_ERROR && nlut==1 && lsx==8 && ldx==100 && lw==32);
+   CHECK(lred[0]==(255u|0x80u<<24) && lred[255]==(0x80u<<24)); /* alpha 255 -> 0x80 */
+   glDeleteTextures(1,&tex); r.MakeScreenTexture=NULL; r.DrawChannelLut=NULL;
+   CHECK(strstr((const char*)glGetString(GL_EXTENSIONS),"GL_PS2_channel_lut")!=NULL);
  }
  /* blend equation */
  { glEnable(GL_BLEND); glBlendEquation(GL_FUNC_SUBTRACT); CHECK(glGetError()==GL_NO_ERROR);
