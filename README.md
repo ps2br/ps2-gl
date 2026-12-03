@@ -62,6 +62,27 @@
   power of 2 sizes: clamping also keeps the filtering of a 100x60 image from reading
   the unused texels up to 128x64.
 
+# Blending
+  The GS blends with `((A - B) * C >> 7) + D`, where A/B/D are the source color, the
+  destination color or 0 and C is the source alpha, the destination alpha or a constant.
+  It can't multiply by a color. `glBlendFunc` + `glBlendEquation` (`GL_FUNC_ADD`,
+  `GL_FUNC_SUBTRACT`, `GL_FUNC_REVERSE_SUBTRACT`, from OpenGL 1.2) support:
+
+  | Factors (src, dst) | Equation | Result |
+  |---|---|---|
+  | `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` | add | alpha blending |
+  | `ONE_MINUS_SRC_ALPHA, SRC_ALPHA` | add | |
+  | `DST_ALPHA, ONE_MINUS_DST_ALPHA` | add | |
+  | `SRC_ALPHA, ONE` | add | additive |
+  | `ONE, ONE` | add, subtract, reverse subtract | add / subtract colors |
+  | `ONE, ZERO`, `ZERO, ONE`, `SRC_ALPHA, ZERO` | add | |
+  | `ZERO, SRC_ALPHA`, `ZERO, ONE_MINUS_SRC_ALPHA` | add | darken the destination |
+  | `SRC_ALPHA, SRC_ALPHA` | subtract | |
+  | `SRC_ALPHA, ONE` | reverse subtract | subtractive (destination - source * alpha) |
+
+  Other combinations (e.g. `DST_COLOR` multiply, premultiplied alpha) use alpha
+  blending. `GL_MIN`/`GL_MAX` are `GL_INVALID_OPERATION`. Colors are clamped to 0..255.
+
 # Render to texture
   `<ps2gl/framebuffer.h>` implements the part of `GL_EXT_framebuffer_object` used
   to draw into a texture: `glGenFramebuffersEXT`, `glBindFramebufferEXT`,

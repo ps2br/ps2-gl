@@ -385,6 +385,28 @@ glBlendFunc (GLenum sfactor, GLenum dfactor)
     gl.Draw.StateSerial++;
 }
 
+/** OpenGL 1.2 (ARB_imaging): the GS can add or subtract, not take the
+ *  minimum/maximum */
+void
+glBlendEquation (GLenum mode)
+{
+    switch (mode)
+    {
+    case GL_FUNC_ADD:
+    case GL_FUNC_SUBTRACT:
+    case GL_FUNC_REVERSE_SUBTRACT:
+        gl.Draw.BlendEquation = mode;
+        gl.Draw.StateSerial++;
+        break;
+    case GL_MIN:
+    case GL_MAX:
+        gl.CurrentError = GL_INVALID_OPERATION;
+        break;
+    default:
+        gl.CurrentError = GL_INVALID_ENUM;
+    }
+}
+
 void
 glCullFace (GLenum mode)
 {

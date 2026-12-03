@@ -64,6 +64,15 @@ Numbers from the raylib benchmark on PCSX2 (EE time per frame, all at 60 FPS):
 1000 sprites ~7.7 ms, 150 cubes ~6.3 ms, 40 lines of text ~11.7 ms.
 PCSX2 timing is close to, not the same as, a real console.
 
+### Blending
+- `glBlendEquation` (OpenGL 1.2) added: add, subtract, reverse subtract.
+- Every (src, dst, equation) combination the GS formula `((A - B) * C >> 7) + D`
+  can express is mapped (table in `README.md`); the rest falls back to alpha
+  blending. Multiplying by a color (`GL_DST_COLOR`...) and premultiplied alpha
+  (`ONE, ONE_MINUS_SRC_ALPHA`) are not possible in one pass.
+- raylib uses it for `BeginBlendMode()` (alpha, additive, add/subtract colors,
+  custom factors); the CI checks the additive and subtract colors.
+
 ### Textures
 - Textures live in RAM and are uploaded by the gsKit texture manager when drawn,
   so they don't all need to fit in VRAM. `glDeleteTextures` releases the VRAM at
@@ -138,8 +147,9 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 ## Known gaps / next steps
 
 - `GL_POINTS` (needed by `DrawPixel` and some particles).
-- Blend modes in raylib: `rlSetBlendMode` is a no-op with the OpenGL 1.1 backend,
-  but `glBlendFunc` works in ps2-gl, so the PS2 path only needs to call it.
+- `BLEND_MULTIPLIED` and `BLEND_ALPHA_PREMULTIPLY`: would need two passes or a
+  different formula (e.g. multiply as destination * source alpha with the color
+  moved to alpha).
 - Color effects (grayscale, sepia, tint) for shaders: possible with the CLUT
   channel trick (read the frame as an 8-bit indexed texture).
 - `glReadPixels` for real (`TakeScreenshot()`).

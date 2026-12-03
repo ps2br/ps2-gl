@@ -67,9 +67,10 @@ struct ps2gl_renderer_t
     void (*SetDepthFunc) (PS2GL_Renderer *, GLenum func);
     void (*EnableDepthTest) (PS2GL_Renderer *, GLboolean enabled);
 
-    /** Enables/disables alpha blending with an OpenGL blend function pair */
+    /** Enables/disables blending with an OpenGL blend function pair and
+     *  equation (GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT) */
     void (*SetBlend) (PS2GL_Renderer *, GLboolean enabled, GLenum src,
-                      GLenum dst);
+                      GLenum dst, GLenum equation);
 
     /** Enables/disables the alpha test, ref is in [0, 1] */
     void (*SetAlphaTest) (PS2GL_Renderer *, GLboolean enabled, GLenum func,

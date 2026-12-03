@@ -780,7 +780,7 @@ typedef struct ps2gl_render_state_t
     GLenum DepthFunc;
     GLboolean DepthTest;
     GLboolean Blend;
-    GLenum BlendSrc, BlendDst;
+    GLenum BlendSrc, BlendDst, BlendEquation;
     GLboolean AlphaTest;
     GLenum AlphaFunc;
     GLclampf AlphaRef;
@@ -835,6 +835,7 @@ PS2GL_ApplyRenderStateSlow (void)
     s.Blend = gl.Caps.Blend;
     s.BlendSrc = gl.Draw.BlendSrc;
     s.BlendDst = gl.Draw.BlendDst;
+    s.BlendEquation = gl.Draw.BlendEquation;
     s.AlphaTest = gl.Caps.AlphaTest;
     s.AlphaFunc = gl.Draw.AlphaFunc;
     s.AlphaRef = gl.Draw.AlphaRef;
@@ -851,7 +852,8 @@ PS2GL_ApplyRenderStateSlow (void)
     gl.Renderer->SetDepthMask (gl.Renderer, s.DepthMask);
     gl.Renderer->SetDepthFunc (gl.Renderer, s.DepthFunc);
     gl.Renderer->EnableDepthTest (gl.Renderer, s.DepthTest);
-    gl.Renderer->SetBlend (gl.Renderer, s.Blend, s.BlendSrc, s.BlendDst);
+    gl.Renderer->SetBlend (gl.Renderer, s.Blend, s.BlendSrc, s.BlendDst,
+                          s.BlendEquation);
     gl.Renderer->SetAlphaTest (gl.Renderer, s.AlphaTest, s.AlphaFunc,
                                s.AlphaRef);
 

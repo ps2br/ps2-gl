@@ -235,26 +235,55 @@ GSKit_EnableDepthTest (PS2GL_Renderer *self, GLboolean enabled)
 
 /** GS_SETREG_ALPHA(A, B, C, D, FIX) => ((A - B) * C >> 7) + D
  *  A/B/D: 0 = Cs (source), 1 = Cd (destination), 2 = 0
- *  C:     0 = As, 1 = Ad, 2 = FIX */
-static u64
-GSKit_BlendFuncToAlpha (GLenum src, GLenum dst)
+ *  C:     0 = As, 1 = Ad, 2 = FIX (0x80 = 1.0)
+ *  The GS can only scale by an alpha, not by a color: GL_SRC_COLOR,
+ *  GL_DST_COLOR and the like have no equivalent and use alpha blending.
+ *  Results are clamped to 0..255 (COLCLAMP). */
+#define GSKIT_CS 0
+#define GSKIT_CD 1
+#define GSKIT_0 2
+#define GSKIT_AS 0
+#define GSKIT_AD 1
+#define GSKIT_FIX 2
+static GLboolean
+GSKit_BlendToAlpha (GLenum src, GLenum dst, GLenum eq, u64 *alpha)
 {
-    if (src == GL_SRC_ALPHA && dst == GL_ONE)
-        return GS_SETREG_ALPHA (0, 2, 0, 1, 0); /** additive */
-    if (src == GL_ONE && dst == GL_ONE)
-        return GS_SETREG_ALPHA (0, 2, 2, 1, 0x80);
-    if (src == GL_ONE && dst == GL_ZERO)
-        return GS_SETREG_ALPHA (0, 2, 2, 2, 0x80);
-    if (src == GL_ZERO && dst == GL_ONE)
-        return GS_SETREG_ALPHA (2, 2, 2, 1, 0);
-
-    /** GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA and fallback for the rest */
-    return GS_SETREG_ALPHA (0, 1, 0, 1, 0);
+#define BLEND(s, d, e, a, b, c, dd, fix)                                       \
+    if (src == (s) && dst == (d) && eq == (e))                               \
+    {                                                                          \
+        *alpha = GS_SETREG_ALPHA ((a), (b), (c), (dd), (fix));                 \
+        return GL_TRUE;                                                        \
+    }
+    const GLenum ADD = GL_FUNC_ADD, SUB = GL_FUNC_SUBTRACT,
+                 RSUB = GL_FUNC_REVERSE_SUBTRACT;
+    /** Cs*As + Cd*(1-As) = (Cs - Cd)*As + Cd */
+    BLEND (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, ADD, GSKIT_CS, GSKIT_CD, GSKIT_AS, GSKIT_CD, 0)
+    /** Cs*(1-As) + Cd*As = (Cd - Cs)*As + Cs */
+    BLEND (GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA, ADD, GSKIT_CD, GSKIT_CS, GSKIT_AS, GSKIT_CS, 0)
+    /** Cs*Ad + Cd*(1-Ad) = (Cs - Cd)*Ad + Cd */
+    BLEND (GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, ADD, GSKIT_CS, GSKIT_CD, GSKIT_AD, GSKIT_CD, 0)
+    /** additive: Cs*As + Cd */
+    BLEND (GL_SRC_ALPHA, GL_ONE, ADD, GSKIT_CS, GSKIT_0, GSKIT_AS, GSKIT_CD, 0)
+    BLEND (GL_ONE, GL_ONE, ADD, GSKIT_CS, GSKIT_0, GSKIT_FIX, GSKIT_CD, 0x80)
+    BLEND (GL_ONE, GL_ZERO, ADD, GSKIT_CS, GSKIT_0, GSKIT_FIX, GSKIT_0, 0x80)
+    BLEND (GL_ZERO, GL_ONE, ADD, GSKIT_0, GSKIT_0, GSKIT_FIX, GSKIT_CD, 0)
+    BLEND (GL_SRC_ALPHA, GL_ZERO, ADD, GSKIT_CS, GSKIT_0, GSKIT_AS, GSKIT_0, 0)
+    /** Cd*As, Cd*(1-As) */
+    BLEND (GL_ZERO, GL_SRC_ALPHA, ADD, GSKIT_CD, GSKIT_0, GSKIT_AS, GSKIT_0, 0)
+    BLEND (GL_ZERO, GL_ONE_MINUS_SRC_ALPHA, ADD, GSKIT_0, GSKIT_CD, GSKIT_AS, GSKIT_CD, 0)
+    /** subtract: Cs - Cd, (Cs - Cd)*As */
+    BLEND (GL_ONE, GL_ONE, SUB, GSKIT_CS, GSKIT_CD, GSKIT_FIX, GSKIT_0, 0x80)
+    BLEND (GL_SRC_ALPHA, GL_SRC_ALPHA, SUB, GSKIT_CS, GSKIT_CD, GSKIT_AS, GSKIT_0, 0)
+    /** reverse subtract: Cd - Cs, Cd - Cs*As */
+    BLEND (GL_ONE, GL_ONE, RSUB, GSKIT_CD, GSKIT_CS, GSKIT_FIX, GSKIT_0, 0x80)
+    BLEND (GL_SRC_ALPHA, GL_ONE, RSUB, GSKIT_0, GSKIT_CS, GSKIT_AS, GSKIT_CD, 0)
+#undef BLEND
+    return GL_FALSE;
 }
 
 static void
 GSKit_SetBlend (PS2GL_Renderer *self, GLboolean enabled, GLenum src,
-                GLenum dst)
+                GLenum dst, GLenum equation)
 {
     GSGLOBAL *gs = self->Platform->Gs;
 
@@ -264,7 +293,10 @@ GSKit_SetBlend (PS2GL_Renderer *self, GLboolean enabled, GLenum src,
         return;
     }
 
-    u64 alpha = GSKit_BlendFuncToAlpha (src, dst);
+    u64 alpha;
+    if (!GSKit_BlendToAlpha (src, dst, equation, &alpha))
+        GSKit_BlendToAlpha (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_FUNC_ADD,
+                            &alpha);
     if (gs->PrimAlphaEnable != GS_SETTING_ON || gs->PrimAlpha != alpha)
         gsKit_set_primalpha (gs, alpha, 0);
 

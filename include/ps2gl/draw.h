@@ -56,6 +56,7 @@ typedef struct ps2_draw_context_t
 
     GLenum BlendSrc;
     GLenum BlendDst;
+    GLenum BlendEquation;
     GLenum CullFaceMode;
     GLenum FrontFace;
 

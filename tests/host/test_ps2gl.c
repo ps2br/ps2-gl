@@ -10,7 +10,8 @@ static GLsizei W(PS2GL_Renderer*r){return 640;} static GLsizei H(PS2GL_Renderer*
 static void nop(){}
 static GLboolean atest; static GLenum afunc; static GLclampf aref;
 static void SetAlphaTest(PS2GL_Renderer*r,GLboolean e,GLenum f,GLclampf v){atest=e;afunc=f;aref=v;}
-static void SetBlend(PS2GL_Renderer*r,GLboolean e,GLenum s,GLenum d){blend=e;}
+static GLenum beq;
+static void SetBlend(PS2GL_Renderer*r,GLboolean e,GLenum s,GLenum d,GLenum q){blend=e;beq=q;}
 static void Line(PS2GL_Renderer*r,GLenum m,PS2GL_Vertex*a,PS2GL_Vertex*b){nline++;}
 static void Tri(PS2GL_Renderer*r,GLenum m,PS2GL_Vertex*a,PS2GL_Vertex*b,PS2GL_Vertex*c){ntri++;last[0]=*a;last[1]=*b;last[2]=*c;}
 static void TTri(PS2GL_Renderer*r,GLenum m,PS2GL_Vertex*a,PS2GL_Vertex*b,PS2GL_Vertex*c,PS2GL_ImplTexture*t){ntex++;}
@@ -276,6 +277,13 @@ int main(){ int fails=0;
    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,0x1234); CHECK(glGetError()==GL_INVALID_ENUM && wt->ImplTexture->wrap==2);
    glDeleteTextures(1,&tex); r.SetImplTextureWrap=NULL;
  }
+ /* blend equation */
+ { glEnable(GL_BLEND); glBlendEquation(GL_FUNC_SUBTRACT); CHECK(glGetError()==GL_NO_ERROR);
+   glBegin(GL_TRIANGLES); glVertex2f(0,0); glVertex2f(1,0); glVertex2f(0,1); glEnd();
+   CHECK(blend && beq==GL_FUNC_SUBTRACT);
+   glBlendEquation(GL_MAX); CHECK(glGetError()==GL_INVALID_OPERATION);
+   glBlendEquation(0x1234); CHECK(glGetError()==GL_INVALID_ENUM);
+   glBlendEquation(GL_FUNC_ADD); glDisable(GL_BLEND); }
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);
  printf(fails?"%d failures\n":"ALL OK\n",fails); return fails;

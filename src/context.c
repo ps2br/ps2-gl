@@ -86,6 +86,7 @@ PS2GL_Init (PS2GL_Renderer *r)
 
     gl.Draw.BlendSrc = GL_ONE;
     gl.Draw.BlendDst = GL_ZERO;
+    gl.Draw.BlendEquation = GL_FUNC_ADD;
     gl.Draw.CullFaceMode = GL_BACK;
     gl.Draw.FrontFace = GL_CCW;
 
