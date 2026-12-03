@@ -47,6 +47,12 @@
   reused, so all the textures don't need to fit in VRAM at the same time.
   `glDeleteTextures` releases the VRAM right away and the RAM after the frame is drawn.
 
+  Images with few colors are stored with a palette, without losing any color:
+  up to 16 colors use 4 bits per texel, up to 256 colors 8 bits per texel, instead
+  of 32. Fonts and pixel art take 4 to 8 times less VRAM and are uploaded faster.
+  `glTexSubImage2D` on such a texture turns it back into a 32 bit texture.
+  `PS2GL_SetAutoPalette(GL_FALSE)` keeps every texture at 32 bits.
+
 # Known limitations
   - The library is installed as `libps2gl.a`, the same name used by
     [ps2dev/ps2gl](https://github.com/ps2dev/ps2gl), which ships with ps2sdk-ports.

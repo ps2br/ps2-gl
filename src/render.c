@@ -22,6 +22,7 @@
 #include <malloc.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <GL/gl.h>
 #include <dmaKit.h>
@@ -49,7 +50,7 @@ struct ps2gl_renderer_platform_t
     u64 Tex0, Tex1;
     /** what Tex0/Tex1 were computed from */
     PS2GL_ImplTexture *Tex0Texture;
-    u32 Tex0Vram;
+    u32 Tex0Vram, Tex0VramClut;
     u8 Tex0Alpha, Tex0Filter;
 };
 
@@ -311,6 +312,10 @@ GSKit_TexturePSMToGsKit (PS2GL_TexturePSM psm)
         return GS_PSM_CT24;
     case PS2GL_PSM_32:
         return GS_PSM_CT32;
+    case PS2GL_PSM_T8:
+        return GS_PSM_T8;
+    case PS2GL_PSM_T4:
+        return GS_PSM_T4;
     default:
         return GS_PSM_CT32; // 0x00, // default
     }
@@ -326,6 +331,15 @@ GSKit_CreateImplTexture (int width, int height, PS2GL_TexturePSM psm,
     gs->Height = height;
     gs->Filter = GSKit_TextureFilterToGsKit (filter);
     gs->PSM = GSKit_TexturePSMToGsKit (psm);
+    if (psm == PS2GL_PSM_T8 || psm == PS2GL_PSM_T4)
+    {
+        /** CLUT: 16x16 (T8) or 8x2 (T4) RGBA32 entries */
+        gs->Clut = memalign (128, 256 * 4);
+        if (gs->Clut)
+            memset (gs->Clut, 0, 256 * 4);
+        gs->ClutPSM = GS_PSM_CT32;
+        gs->ClutStorageMode = GS_CLUT_STORAGE_CSM1;
+    }
     self->TW = GSKit_Log2 (width);
     self->TH = GSKit_Log2 (height);
     /** the GS UV registers are 14 bits */
@@ -415,6 +429,7 @@ GSKit_FreePendingTextures (PS2GL_Renderer *self)
     {
         PS2GL_ImplTexture *next = texture->NextPendingFree;
         free (texture->Gs.Mem);
+        free (texture->Gs.Clut);
         free (texture);
         texture = next;
     }
@@ -427,6 +442,30 @@ GSKit_DeInit (PS2GL_Renderer *self)
     gsKit_deinit_global (self->Platform->Gs);
     free (self->Platform);
     free (self);
+}
+
+/**
+ * In CSM1 the 256 entries of a T8 CLUT are stored in blocks of 8 where the
+ * 2nd and 3rd block of every 32 entries are swapped (bits 3 and 4 of the
+ * index). The 16 entries of a T4 CLUT are stored in order.
+ */
+static void
+GSKit_SetImplTexturePalette (PS2GL_ImplTexture *self, const u32 *colors,
+                             int count)
+{
+    u32 *clut = (u32 *)self->Gs.Clut;
+    if (!clut)
+        return;
+
+    int max = self->Gs.PSM == GS_PSM_T8 ? 256 : 16;
+    for (int i = 0; i < max; i++)
+    {
+        u32 color = i < count ? colors[i] : 0;
+        int pos = i;
+        if (self->Gs.PSM == GS_PSM_T8)
+            pos = (i & ~0x18) | ((i & 0x08) << 1) | ((i & 0x10) >> 1);
+        clut[pos] = color;
+    }
 }
 
 static void
@@ -558,16 +597,26 @@ GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
 
     /** nothing changed since the last primitive */
     if (p->Tex0 && p->Tex0Texture == texture && p->Tex0Vram == t->Vram
+        && p->Tex0VramClut == t->VramClut
         && p->Tex0Alpha == gs->PrimAlphaEnable && p->Tex0Filter == t->Filter)
         return;
     p->Tex0Texture = texture;
     p->Tex0Vram = t->Vram;
+    p->Tex0VramClut = t->VramClut;
     p->Tex0Alpha = gs->PrimAlphaEnable;
     p->Tex0Filter = t->Filter;
 
-    u64 tex0 = GS_SETREG_TEX0 (t->Vram / 256, t->TBW, t->PSM, texture->TW,
-                               texture->TH, gs->PrimAlphaEnable, 0, 0, 0, 0,
-                               0, GS_CLUT_STOREMODE_NOLOAD);
+    /** paletted textures load their CLUT into the GS CLUT buffer when
+     *  TEX0 is written */
+    u64 tex0
+        = t->Clut ? GS_SETREG_TEX0 (t->Vram / 256, t->TBW, t->PSM, texture->TW,
+                                    texture->TH, gs->PrimAlphaEnable, 0,
+                                    t->VramClut / 256, t->ClutPSM,
+                                    t->ClutStorageMode, 0,
+                                    GS_CLUT_STOREMODE_LOAD)
+                  : GS_SETREG_TEX0 (t->Vram / 256, t->TBW, t->PSM, texture->TW,
+                                    texture->TH, gs->PrimAlphaEnable, 0, 0, 0,
+                                    0, 0, GS_CLUT_STOREMODE_NOLOAD);
     u64 tex1 = GS_SETREG_TEX1 (0, 0, t->Filter, t->Filter, 0, 0, 0);
 
     if (tex0 == p->Tex0 && tex1 == p->Tex1)
@@ -719,6 +768,7 @@ PS2GL_InitGSKitRenderer (void)
     self->InvalidateImplTexture = GSKit_InvalidateImplTexture;
     self->DestroyImplTexture = GSKit_DestroyImplTexture;
     self->SetImplTextureFilter = GSKit_SetImplTextureFilter;
+    self->SetImplTexturePalette = GSKit_SetImplTexturePalette;
 
     self->DrawLine = GSKit_DrawLine;
     self->DrawFilledTriangle = GSKit_DrawFilledTriangle;

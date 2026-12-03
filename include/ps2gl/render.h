@@ -40,7 +40,10 @@ typedef struct ps2gl_impl_texture_t PS2GL_ImplTexture;
 typedef enum ps2gl_texture_psm_t
 {
     PS2GL_PSM_24,
-    PS2GL_PSM_32
+    PS2GL_PSM_32,
+    PS2GL_PSM_T8, /** 8 bit indices into a 256 color palette */
+    PS2GL_PSM_T4  /** 4 bit indices into a 16 color palette, the first
+                      texel of a byte in the low nibble */
 } PS2GL_TexturePSM;
 
 typedef enum ps2gl_texture_filter_t
@@ -103,6 +106,13 @@ struct ps2gl_renderer_t
     void (*DestroyImplTexture) (PS2GL_Renderer *, PS2GL_ImplTexture *);
 
     void (*SetImplTextureFilter) (PS2GL_ImplTexture *, PS2GL_TextureFilter);
+
+    /** Palette of a PS2GL_PSM_T8/T4 texture: count colors in the RGBA32
+     *  texel format (alpha 0x80 = 1.0), set before
+     *  FinishImplTextureCreation. NULL when paletted textures are not
+     *  supported */
+    void (*SetImplTexturePalette) (PS2GL_ImplTexture *, const u32 *colors,
+                                   int count);
 
     /**
      * Vertices passed to the Draw* callbacks are already in window space:

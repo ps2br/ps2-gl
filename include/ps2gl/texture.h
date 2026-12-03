@@ -35,6 +35,12 @@ typedef struct ps2gl_texture_t
 
     GLint MinFilter;
     GLint MagFilter;
+
+    /** Textures with up to 256 colors are stored as 4 or 8 bit indices into
+     *  a palette (4 to 8 times less VRAM), see PS2GL_SetAutoPalette.
+     *  Palette: the colors (RGBA32 texels), NULL for RGBA32 textures */
+    u32 *Palette;
+    int PaletteBits; /** 4, 8, or 0 for RGBA32 textures */
 } PS2GL_Texture;
 
 typedef struct ps2_texture_context_t
@@ -45,6 +51,16 @@ typedef struct ps2_texture_context_t
     GLuint BoundTexture;
 
     PS2GL_Array CurrentTexCoordsArray;
+
+    GLboolean NoAutoPalette; /** see PS2GL_SetAutoPalette */
 } PS2GL_TextureContext;
+
+/**
+ * Textures specified with glTexImage2D that have at most 16 (256) different
+ * colors are stored with 4 (8) bit indices into a palette: lossless, 8 (4)
+ * times less VRAM and upload time than RGBA32. Enabled by default.
+ * glTexSubImage2D on such a texture turns it back into RGBA32.
+ */
+void PS2GL_SetAutoPalette (GLboolean enabled);
 
 #endif
