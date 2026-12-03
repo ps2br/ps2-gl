@@ -23,6 +23,7 @@
 #include <GL/gl.h>
 
 #include "ps2gl/draw.h"
+#include "ps2gl/framebuffer.h"
 #include "ps2gl/matrix.h"
 #include "ps2gl/render.h"
 #include "ps2gl/texture.h"
@@ -65,6 +66,7 @@ typedef struct ps2gl_context_t
     PS2GL_DrawContext Draw;
     PS2GL_MatrixContext Matrix;
     PS2GL_TextureContext Tex;
+    PS2GL_FramebufferContext Fb;
 } PS2GL_Context;
 
 extern PS2GL_Context gl;

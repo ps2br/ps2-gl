@@ -41,6 +41,9 @@ typedef struct ps2gl_texture_t
      *  Palette: the colors (RGBA32 texels), NULL for RGBA32 textures */
     u32 *Palette;
     int PaletteBits; /** 4, 8, or 0 for RGBA32 textures */
+
+    /** color attachment of a framebuffer: RGBA32 in reserved VRAM */
+    GLboolean IsRenderTarget;
 } PS2GL_Texture;
 
 typedef struct ps2_texture_context_t
@@ -62,5 +65,10 @@ typedef struct ps2_texture_context_t
  * glTexSubImage2D on such a texture turns it back into RGBA32.
  */
 void PS2GL_SetAutoPalette (GLboolean enabled);
+
+/** Turns a texture into a render target (see framebuffer.h), returns
+ *  GL_FALSE when it has no image, the renderer can't draw into textures or
+ *  there is no VRAM left */
+GLboolean PS2GL_MakeTextureRenderTarget (GLuint texture);
 
 #endif

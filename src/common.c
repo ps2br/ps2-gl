@@ -266,6 +266,38 @@ glGetFloatv (GLenum pname, GLfloat *params)
 }
 
 void
+glGetIntegerv (GLenum pname, GLint *params)
+{
+    if (!params)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+
+    switch (pname)
+    {
+    case GL_VIEWPORT:
+        params[0] = gl.ViewportX;
+        params[1] = gl.ViewportY;
+        params[2] = gl.ViewportWidth;
+        params[3] = gl.ViewportHeight;
+        break;
+    case GL_MAX_TEXTURE_SIZE:
+        *params = 1024;
+        break;
+    case GL_TEXTURE_BINDING_2D:
+        *params = (GLint)gl.Tex.BoundTexture;
+        break;
+    case GL_FRAMEBUFFER_BINDING_EXT:
+        *params = (GLint)gl.Fb.BoundFramebuffer;
+        break;
+    default:
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+}
+
+void
 glPolygonMode (GLenum face, GLenum mode)
 {
     if (mode != GL_POINT && mode != GL_LINE && mode != GL_FILL)

@@ -138,6 +138,17 @@ struct ps2gl_renderer_t
      *  drawn as two triangles */
     void (*DrawSprite) (PS2GL_Renderer *, PS2GL_Vertex *a, PS2GL_Vertex *b,
                         PS2GL_ImplTexture *texture);
+
+    /** Optional, render to texture (NULL when not supported) */
+
+    /** Gives an RGBA32 texture its own VRAM for drawing into it: the image
+     *  in RAM is released, the texture is never evicted. Returns GL_FALSE
+     *  when there isn't enough VRAM */
+    GLboolean (*MakeRenderTarget) (PS2GL_Renderer *, PS2GL_ImplTexture *);
+
+    /** Draws into a render target texture, NULL draws to the screen.
+     *  GetWidth/GetHeight and the scissor reset follow the target */
+    void (*SetRenderTarget) (PS2GL_Renderer *, PS2GL_ImplTexture *);
 };
 
 /** Inits a gsKit implementation of PS2GL Renderer */

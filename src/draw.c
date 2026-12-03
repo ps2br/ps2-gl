@@ -132,10 +132,19 @@ PS2GL_UpdateWindowMapSlow (void)
 
     wmap.ScaleX = half_w;
     wmap.OffsetX = gl.ViewportX + half_w;
-    wmap.ScaleY = -half_h;
-    wmap.OffsetY = (gl.Renderer->GetHeight (gl.Renderer) - gl.ViewportY
-                    - gl.ViewportHeight)
-                   + half_h;
+    if (gl.Fb.DrawingToTexture)
+    {
+        /** the first row of a texture is the bottom of the image */
+        wmap.ScaleY = half_h;
+        wmap.OffsetY = gl.ViewportY + half_h;
+    }
+    else
+    {
+        wmap.ScaleY = -half_h;
+        wmap.OffsetY = (gl.Renderer->GetHeight (gl.Renderer) - gl.ViewportY
+                        - gl.ViewportHeight)
+                       + half_h;
+    }
 }
 
 /** Clip space => NDC => window space, only valid when w > 0 */
@@ -420,7 +429,9 @@ PS2GL_ActiveTexture (void)
 static inline GLboolean
 PS2GL_FaceModeFromArea (float area, GLenum *polygon_mode)
 {
-    GLboolean ccw = area < 0.f;
+    /** the screen Y axis goes down (counter clockwise is a negative area),
+     *  textures are drawn without flipping */
+    GLboolean ccw = gl.Fb.DrawingToTexture ? area > 0.f : area < 0.f;
     GLboolean front = (gl.Draw.FrontFace == GL_CW) ? !ccw : ccw;
 
     if (gl.Caps.CullFace)
@@ -811,8 +822,10 @@ PS2GL_ApplyRenderStateSlow (void)
     {
         /** OpenGL scissor origin is bottom-left */
         s.ScissorX = gl.Draw.Scissor.X;
-        s.ScissorY = gl.Renderer->GetHeight (gl.Renderer) - gl.Draw.Scissor.Y
-                     - gl.Draw.Scissor.Height;
+        s.ScissorY = gl.Fb.DrawingToTexture
+                         ? gl.Draw.Scissor.Y
+                         : gl.Renderer->GetHeight (gl.Renderer)
+                               - gl.Draw.Scissor.Y - gl.Draw.Scissor.Height;
         s.ScissorWidth = gl.Draw.Scissor.Width;
         s.ScissorHeight = gl.Draw.Scissor.Height;
     }

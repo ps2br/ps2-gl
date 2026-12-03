@@ -34,10 +34,23 @@
 
 #define CLAMP01(x) (fminf (fmaxf ((x), 0.0f), 1.0f))
 
+/** VRAM reserved for a render target, see GSKit_AllocVram */
+typedef struct gskit_vram_block_t
+{
+    u32 Start, Size;
+    GLboolean Used;
+    struct gskit_vram_block_t *Next;
+} GSKit_VramBlock;
+
 struct ps2gl_renderer_platform_t
 {
     GSGLOBAL *Gs;
     int DepthFunc; /** GSKit_ZTestMode used while depth test is enabled */
+    /** OpenGL only writes depth while the depth test is enabled and
+     *  glDepthMask is GL_TRUE: ZMSK of ZBUF_1 follows both. ZMask is the
+     *  value last sent (0 after gsKit_init_screen) */
+    GLboolean DepthWrite, DepthTest;
+    int ZMask;
     u32 ZMax;      /** Biggest Z value for the current Z buffer format */
 
     /** textures destroyed during the frame, freed after the queue runs */
@@ -52,9 +65,25 @@ struct ps2gl_renderer_platform_t
     PS2GL_ImplTexture *Tex0Texture;
     u32 Tex0Vram, Tex0VramClut;
     u8 Tex0Alpha, Tex0Filter;
+
+    /** render to texture: the texture drawn into, NULL for the screen */
+    PS2GL_ImplTexture *RenderTarget;
+    /** gs->Width/Height of the screen, gs->Width/Height hold the size of
+     *  the render target while drawing into it (gsKit_clear, the scissor
+     *  reset... use them) */
+    int ScreenWidth, ScreenHeight;
+    /** VRAM of the render targets, by address, between the frame/Z
+     *  buffers and the VRAM of the texture manager */
+    GSKit_VramBlock *VramBlocks;
 };
 
 static void GSKit_FreePendingTextures (PS2GL_Renderer *self);
+static void GSKit_FreeVram (PS2GL_Renderer *self, GSKit_VramBlock *block);
+static inline u64 *GSKit_Packet (GSGLOBAL *gs, int qwords);
+static void GSKit_SetZMask (PS2GL_Renderer *self, int zmsk);
+static void GSKit_UpdateZBuffer (PS2GL_Renderer *self);
+static void GSKit_SetRenderTarget (PS2GL_Renderer *self,
+                                   PS2GL_ImplTexture *texture);
 
 static GLsizei
 GSKit_GetWidth (PS2GL_Renderer *self)
@@ -73,6 +102,9 @@ GSKit_ClearColor (PS2GL_Renderer *self, PS2GL_Color color)
 {
     GSGLOBAL *gs = self->Platform->Gs;
 
+    /** the clear also resets the depth buffer: Z writes must be on */
+    GSKit_SetZMask (self, 0);
+
     /** the clear must never be blended with the previous frame */
     int alphaEnable = gs->PrimAlphaEnable;
     gs->PrimAlphaEnable = GS_SETTING_OFF;
@@ -83,11 +115,18 @@ GSKit_ClearColor (PS2GL_Renderer *self, PS2GL_Color color)
                                       (u8)(color[3] * 128.f), 0));
 
     gs->PrimAlphaEnable = alphaEnable;
+    GSKit_UpdateZBuffer (self);
 }
 
 static void
 GSKit_SwapBuffers (PS2GL_Renderer *self)
 {
+    /** the flip expects the screen as the frame buffer: a render target
+     *  still bound is bound again for the next frame */
+    PS2GL_ImplTexture *target = self->Platform->RenderTarget;
+    if (target)
+        GSKit_SetRenderTarget (self, NULL);
+
     /** Execute the queued drawing first, then wait for vsync and flip */
     gsKit_queue_exec (self->Platform->Gs);
     GSKit_FreePendingTextures (self);
@@ -96,6 +135,9 @@ GSKit_SwapBuffers (PS2GL_Renderer *self)
     gsKit_TexManager_nextFrame (self->Platform->Gs);
     self->Platform->BoundTexture = NULL;
     self->Platform->Tex0 = self->Platform->Tex1 = 0;
+
+    if (target)
+        GSKit_SetRenderTarget (self, target);
 }
 
 static void
@@ -134,8 +176,8 @@ GSKit_ResetScissor (PS2GL_Renderer *self)
 static void
 GSKit_SetDepthMask (PS2GL_Renderer *self, GLboolean flag)
 {
-    self->Platform->Gs->ZBuffering
-        = (flag == GL_TRUE) ? GS_SETTING_ON : GS_SETTING_OFF;
+    self->Platform->DepthWrite = flag;
+    GSKit_UpdateZBuffer (self);
 }
 
 typedef enum gskit_ztest_mode_t
@@ -185,6 +227,9 @@ GSKit_EnableDepthTest (PS2GL_Renderer *self, GLboolean enabled)
      * instead to emulate a disabled depth test */
     gs->Test->ZTST = enabled ? self->Platform->DepthFunc : GSKIT_ZALWAYS;
     gsKit_set_test (gs, GS_ZTEST_ON);
+
+    self->Platform->DepthTest = enabled;
+    GSKit_UpdateZBuffer (self);
 }
 
 /** GS_SETREG_ALPHA(A, B, C, D, FIX) => ((A - B) * C >> 7) + D
@@ -278,6 +323,10 @@ struct ps2gl_impl_texture_t
     PS2GL_ImplTexture *NextPendingFree;
     u8 TW, TH;          /** log2 of the size rounded up, for TEX0 */
     int UMax, VMax;     /** biggest U/V (12.4 fixed point) */
+
+    /** render target: its own VRAM (never evicted) and its depth buffer */
+    GSKit_VramBlock *Block;
+    u32 ZVram;
 };
 
 static u8
@@ -402,6 +451,9 @@ GSKit_DestroyImplTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     if (!texture)
         return;
 
+    if (self->Platform->RenderTarget == texture)
+        self->SetRenderTarget (self, NULL);
+
     gsKit_TexManager_free (self->Platform->Gs, &texture->Gs);
     if (self->Platform->BoundTexture == texture)
         self->Platform->BoundTexture = NULL;
@@ -428,11 +480,237 @@ GSKit_FreePendingTextures (PS2GL_Renderer *self)
     while (texture)
     {
         PS2GL_ImplTexture *next = texture->NextPendingFree;
+        if (texture->Block)
+            GSKit_FreeVram (self, texture->Block);
         free (texture->Gs.Mem);
         free (texture->Gs.Clut);
         free (texture);
         texture = next;
     }
+}
+
+/**
+ * Render to texture.
+ *
+ * The texture manager uses the VRAM from gs->CurrentPointer (after the
+ * frame/Z buffers) to the end. A render target can't be evicted (its image
+ * only exists in VRAM), so its VRAM is taken from the start of that area:
+ * gs->CurrentPointer moves up and the texture manager starts again (the
+ * textures are uploaded again when they are drawn). The VRAM of deleted
+ * render targets is reused, and given back when it is at the end.
+ */
+#define GSKIT_VRAM_SIZE (4 * 1024 * 1024)
+#define GSKIT_VRAM_PAGE 8192
+/** VRAM always left to the texture manager */
+#define GSKIT_TEXTURE_VRAM_MIN (128 * 1024)
+
+static void
+GSKit_ResetTextureManager (PS2GL_Renderer *self)
+{
+    gsKit_TexManager_init (self->Platform->Gs);
+    self->Platform->BoundTexture = NULL;
+    self->Platform->Tex0Texture = NULL;
+    self->Platform->Tex0 = self->Platform->Tex1 = 0;
+}
+
+static GSKit_VramBlock *
+GSKit_AllocVram (PS2GL_Renderer *self, u32 size)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+
+    GSKit_VramBlock **last = &p->VramBlocks;
+    for (GSKit_VramBlock *b = p->VramBlocks; b; b = b->Next)
+    {
+        if (!b->Used && b->Size >= size)
+        {
+            b->Used = GL_TRUE;
+            return b;
+        }
+        last = &b->Next;
+    }
+
+    u32 start = gs->CurrentPointer;
+    if (start + size + GSKIT_TEXTURE_VRAM_MIN > GSKIT_VRAM_SIZE)
+        return NULL;
+
+    GSKit_VramBlock *b = calloc (1, sizeof *b);
+    if (!b)
+        return NULL;
+    b->Start = start;
+    b->Size = size;
+    b->Used = GL_TRUE;
+    *last = b;
+
+    gs->CurrentPointer = start + size;
+    GSKit_ResetTextureManager (self);
+    return b;
+}
+
+static void
+GSKit_FreeVram (PS2GL_Renderer *self, GSKit_VramBlock *block)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    block->Used = GL_FALSE;
+
+    /** the free blocks at the end go back to the texture manager */
+    GLboolean released = GL_FALSE;
+    for (;;)
+    {
+        GSKit_VramBlock **link = &p->VramBlocks;
+        while (*link && (*link)->Next)
+            link = &(*link)->Next;
+        if (!*link || (*link)->Used)
+            break;
+
+        p->Gs->CurrentPointer = (*link)->Start;
+        free (*link);
+        *link = NULL;
+        released = GL_TRUE;
+    }
+
+    if (released)
+        GSKit_ResetTextureManager (self);
+}
+
+static int
+GSKit_ScreenWidth (PS2GL_RendererPlatform *p)
+{
+    return p->RenderTarget ? p->ScreenWidth : p->Gs->Width;
+}
+
+static int
+GSKit_ScreenHeight (PS2GL_RendererPlatform *p)
+{
+    return p->RenderTarget ? p->ScreenHeight : p->Gs->Height;
+}
+
+static GLboolean
+GSKit_MakeRenderTarget (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+    GSTEXTURE *t = &texture->Gs;
+
+    if (texture->Block)
+        return GL_TRUE;
+    if (t->PSM != GS_PSM_CT32)
+        return GL_FALSE;
+
+    /** frame buffers are made of 8 KB pages of 64x32 pixels */
+    u32 fbw = (t->Width + 63) / 64;
+    u32 pages = fbw * ((t->Height + 31) / 32);
+    u32 size = pages * GSKIT_VRAM_PAGE;
+
+    /** the screen depth buffer is reused when the target fits in it, the
+     *  depth is cleared with the color at the start of a texture pass */
+    u32 screenPages = (GSKit_ScreenWidth (p) / 64)
+                      * ((GSKit_ScreenHeight (p) + 31) / 32);
+    GLboolean ownDepth = pages > screenPages;
+
+    GSKit_VramBlock *block = GSKit_AllocVram (self, ownDepth ? 2 * size : size);
+    if (!block)
+        return GL_FALSE;
+
+    /** the image now only lives in VRAM */
+    gsKit_TexManager_free (gs, t);
+    free (t->Mem);
+    t->Mem = NULL;
+
+    texture->Block = block;
+    t->Vram = block->Start;
+    t->TBW = fbw;
+    texture->ZVram = ownDepth ? block->Start + size : gs->ZBuffer;
+
+    if (p->BoundTexture == texture)
+        p->BoundTexture = NULL;
+    p->Tex0Texture = NULL;
+    return GL_TRUE;
+}
+
+static void
+GSKit_SetRenderTarget (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+
+    if (p->RenderTarget == texture || (texture && !texture->Block))
+        return;
+
+    if (!p->RenderTarget)
+    {
+        p->ScreenWidth = gs->Width;
+        p->ScreenHeight = gs->Height;
+    }
+
+    int zmsk = p->ZMask > 0;
+    u64 frame, zbuf;
+
+    if (texture)
+    {
+        gs->Width = texture->Gs.Width;
+        gs->Height = texture->Gs.Height;
+        frame = GS_SETREG_FRAME_1 (texture->Gs.Vram / GSKIT_VRAM_PAGE,
+                                   texture->Gs.TBW, GS_PSM_CT32, 0);
+        zbuf = GS_SETREG_ZBUF_1 (texture->ZVram / GSKIT_VRAM_PAGE, gs->PSMZ,
+                                 zmsk);
+    }
+    else
+    {
+        gs->Width = p->ScreenWidth;
+        gs->Height = p->ScreenHeight;
+        frame = GS_SETREG_FRAME_1 (
+            gs->ScreenBuffer[gs->ActiveBuffer & 1] / GSKIT_VRAM_PAGE,
+            gs->Width / 64, gs->PSM, 0);
+        zbuf = GS_SETREG_ZBUF_1 (gs->ZBuffer / GSKIT_VRAM_PAGE, gs->PSMZ,
+                                 zmsk);
+    }
+    p->RenderTarget = texture;
+
+    u64 *d = GSKit_Packet (gs, 4);
+    *d++ = GIF_TAG_AD (4);
+    *d++ = GIF_AD;
+    *d++ = frame;
+    *d++ = GS_FRAME_1 + gs->PrimContext;
+    *d++ = zbuf;
+    *d++ = GS_ZBUF_1 + gs->PrimContext;
+    *d++ = GS_SETREG_SCISSOR (0, gs->Width - 1, 0, gs->Height - 1);
+    *d++ = GS_SCISSOR_1 + gs->PrimContext;
+    /** the texture just drawn into may be read next */
+    *d++ = 0;
+    *d++ = GS_TEXFLUSH;
+}
+
+/** Z buffer of the current render target (screen or texture) */
+static u32
+GSKit_CurrentZBuffer (PS2GL_RendererPlatform *p)
+{
+    return p->RenderTarget ? p->RenderTarget->ZVram : p->Gs->ZBuffer;
+}
+
+static void
+GSKit_UpdateZBuffer (PS2GL_Renderer *self)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSKit_SetZMask (self, !(p->DepthTest && p->DepthWrite));
+}
+
+static void
+GSKit_SetZMask (PS2GL_Renderer *self, int zmsk)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+
+    if (zmsk == p->ZMask)
+        return;
+    p->ZMask = zmsk;
+
+    u64 *d = GSKit_Packet (gs, 1);
+    *d++ = GIF_TAG_AD (1);
+    *d++ = GIF_AD;
+    *d++ = GS_SETREG_ZBUF_1 (GSKit_CurrentZBuffer (p) / GSKIT_VRAM_PAGE,
+                             gs->PSMZ, zmsk);
+    *d++ = GS_ZBUF_1 + gs->PrimContext;
 }
 
 static void
@@ -588,8 +866,10 @@ GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
 
     if (p->BoundTexture != texture)
     {
-        /** uploads the texture to VRAM when it is not there */
-        gsKit_TexManager_bind (gs, &texture->Gs);
+        /** uploads the texture to VRAM when it is not there (render
+         *  targets always are) */
+        if (!texture->Block)
+            gsKit_TexManager_bind (gs, &texture->Gs);
         p->BoundTexture = texture;
     }
 
@@ -729,6 +1009,10 @@ PS2GL_InitGSKitRenderer (void)
     self->Platform->Gs = gsKit_init_global ();
     gsKit_init_screen (self->Platform->Gs);
     /** the VRAM left after the frame/Z buffers belongs to the textures */
+    /** render targets need page aligned VRAM, see GSKit_AllocVram */
+    self->Platform->Gs->CurrentPointer
+        = (self->Platform->Gs->CurrentPointer + GSKIT_VRAM_PAGE - 1)
+          & ~(GSKIT_VRAM_PAGE - 1);
     gsKit_TexManager_init (self->Platform->Gs);
     dmaKit_init (D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC,
                  D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
@@ -774,6 +1058,8 @@ PS2GL_InitGSKitRenderer (void)
     self->DrawFilledTriangle = GSKit_DrawFilledTriangle;
     self->DrawFilledTexturedTriangle = GSKit_DrawFilledTexturedTriangle;
     self->DrawSprite = GSKit_DrawSprite;
+    self->MakeRenderTarget = GSKit_MakeRenderTarget;
+    self->SetRenderTarget = GSKit_SetRenderTarget;
 
     return self;
 }

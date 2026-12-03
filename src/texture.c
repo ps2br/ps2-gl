@@ -84,6 +84,10 @@ glDeleteTextures (GLsizei n, const GLuint *textures)
             continue;
 
         PS2GL_Texture *tex = &gl.Tex.Textures[id];
+        /** detached from the framebuffers first: the renderer stops drawing
+         *  into it */
+        if (tex->IsRenderTarget)
+            PS2GL_FramebufferTextureChanged (id, GL_TRUE);
         if (tex->ImplTexture)
             gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
         free (tex->Palette);
@@ -248,6 +252,8 @@ PS2GL_SetAutoPalette (GLboolean enabled)
     gl.Tex.NoAutoPalette = !enabled;
 }
 
+static GLboolean PS2GL_DepaletteTexture (PS2GL_Texture *tex);
+
 void
 glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
               GLsizei height, GLint border, GLenum format, GLenum type,
@@ -289,6 +295,13 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
 
     PS2GL_Texture *tex = &gl.Tex.Textures[gl.Tex.BoundTexture];
 
+    /** a render target gets a new image: the renderer stops drawing into the
+     *  old one, the framebuffers are pointed to the new one at the end */
+    GLboolean renderTarget = tex->IsRenderTarget;
+    tex->IsRenderTarget = GL_FALSE;
+    if (renderTarget && gl.Fb.DrawingToTexture && gl.Renderer->SetRenderTarget)
+        gl.Renderer->SetRenderTarget (gl.Renderer, NULL);
+
     if (tex->ImplTexture)
     {
         gl.Renderer->DestroyImplTexture (gl.Renderer, tex->ImplTexture);
@@ -321,7 +334,8 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
     u32 palette[256];
     int colors = -1;
 
-    if (!gl.Tex.NoAutoPalette && gl.Renderer->SetImplTexturePalette)
+    if (!gl.Tex.NoAutoPalette && !renderTarget
+        && gl.Renderer->SetImplTexturePalette)
     {
         indices = malloc (count);
         if (indices)
@@ -380,6 +394,36 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
     free (rgba);
 
     gl.Renderer->FinishImplTextureCreation (gl.Renderer, tex->ImplTexture);
+
+    if (renderTarget)
+    {
+        if (!PS2GL_MakeTextureRenderTarget (gl.Tex.BoundTexture))
+            gl.CurrentError = GL_OUT_OF_MEMORY;
+        PS2GL_FramebufferTextureChanged (gl.Tex.BoundTexture, GL_FALSE);
+    }
+}
+
+GLboolean
+PS2GL_MakeTextureRenderTarget (GLuint texture)
+{
+    if (texture == 0 || texture >= PS2GL_TEXTURES_MAX)
+        return GL_FALSE;
+
+    PS2GL_Texture *tex = &gl.Tex.Textures[texture];
+    if (tex->IsRenderTarget)
+        return GL_TRUE;
+    if (!tex->ImplTexture || !gl.Renderer->MakeRenderTarget)
+        return GL_FALSE;
+
+    /** the GS draws RGBA32 */
+    if (tex->PaletteBits && !PS2GL_DepaletteTexture (tex))
+        return GL_FALSE;
+
+    if (!gl.Renderer->MakeRenderTarget (gl.Renderer, tex->ImplTexture))
+        return GL_FALSE;
+
+    tex->IsRenderTarget = GL_TRUE;
+    return GL_TRUE;
 }
 
 /** Turns a paletted texture back into RGBA32 (before its texels are
@@ -452,6 +496,13 @@ glTexSubImage2D (GLenum target, GLint level, GLint xoffset, GLint yoffset,
     /** only the base level exists */
     if (level != 0 || !tex->ImplTexture || !pixels || width <= 0 || height <= 0)
         return;
+
+    /** the image of a render target only exists in VRAM */
+    if (tex->IsRenderTarget)
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
 
     if (tex->PaletteBits && !PS2GL_DepaletteTexture (tex))
     {

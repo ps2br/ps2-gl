@@ -13,6 +13,7 @@ add_library(ps2gl
     src/vertex.c
     src/common.c
     src/texture.c
+    src/framebuffer.c
     src/render.c)
 
 target_include_directories(ps2gl PUBLIC

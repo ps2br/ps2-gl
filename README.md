@@ -55,6 +55,22 @@
   `glTexSubImage2D` on such a texture turns it back into a 32 bit texture.
   `PS2GL_SetAutoPalette(GL_FALSE)` keeps every texture at 32 bits.
 
+# Render to texture
+  `<ps2gl/framebuffer.h>` implements the part of `GL_EXT_framebuffer_object` used
+  to draw into a texture: `glGenFramebuffersEXT`, `glBindFramebufferEXT`,
+  `glFramebufferTexture2DEXT` (color), renderbuffers for the depth attachment,
+  `glCheckFramebufferStatusEXT` and `glGetFramebufferAttachmentParameterivEXT`.
+  - The color texture is RGBA32 and stays in VRAM while it is attached: it is
+    never evicted by the texture manager. A 640x448 screen leaves ~0.8 MB of VRAM,
+    e.g. a 256x256 target takes 256 KB.
+  - Every target has a depth buffer: the screen one is reused when the target is
+    not bigger than the screen, otherwise it gets its own.
+  - Like OpenGL, the first row of the texture is the bottom of the image.
+  - `glTexSubImage2D` on an attached texture is `GL_INVALID_OPERATION`.
+
+  Depth is only written while `GL_DEPTH_TEST` is enabled and `glDepthMask` is
+  `GL_TRUE`, like OpenGL (ZMSK of the GS Z buffer register follows both).
+
 # Known limitations
   - The library is installed as `libps2gl.a`, the same name used by
     [ps2dev/ps2gl](https://github.com/ps2dev/ps2gl), which ships with ps2sdk-ports.
@@ -129,3 +145,5 @@
     - [X] glLineWidth / glPointSize (stored only)
     - [X] glLoadMatrixf
     - [X] glIsEnabled
+    - [X] glGetIntegerv (viewport, max texture size, texture and framebuffer bindings)
+    - [X] GL_EXT_framebuffer_object (render to texture, see above)
