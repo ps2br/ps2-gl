@@ -144,10 +144,16 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
   nearest. Verified pixel exact on PCSX2. The CLUT is CT32 16x16 (CSM1, entries
   swizzled `(i & ~0x18) | (i & 8) << 1 | (i & 0x10) >> 1`); the three passes are
   R (replace), G and B (additive, `ALPHA(0,2,2,1,0x80)` i.e. Cs + Cd).
-  TW is limited to 1024, so the source is cut into page-aligned tiles of at most
-  512x32 pixels whose TBP0 is the tile page. The sprites are sent with REGLIST
-  packets and the queue is flushed mid-frame when it fills (big rectangles are
-  ~60k sprites).
+  Cells whose halves are not swapped are one 8x2 sprite, the others two 4x2.
+  The source is drawn page by page (64x32 pixels, TBP0 = the page). The sprites
+  of a whole page are computed once per channel, by 8-pixel column, at a fixed
+  origin; XYOFFSET moves them to each destination page and a DMA REF tag inserted
+  in the gsKit chain sends them from where they are (no copy into the queue).
+  Only partial cells at the edges of the rectangle are generated per call.
+  Measured on PCSX2 for 160x224 pixels: 4.7 ms of EE time with all sprites
+  generated per call, 2.6 ms with 8-pixel sprites and precomputed pages copied,
+  1.3 ms with REF tags (most of the rest is raylib's strips). The GS still
+  draws one sprite per 4-8 pixels per channel.
 - **TEXA** is (0, 0, 0x80): CT24 textures read alpha 0.
 - **VRAM budget**: CT24 + Z32 double buffered at 640x448 leaves ~736 KB. A
   full-screen CT32 target (1.12 MB) doesn't fit, a CT16 one (573 KB) does.
