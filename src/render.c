@@ -1032,22 +1032,28 @@ GSKit_DrawChannelLut (PS2GL_Renderer *self, PS2GL_ImplTexture *src,
 }
 
 /** Copies the pixels [x, x + width) x [y, y + height) (rows from the top of
- *  the GS buffer) of the buffer drawn into to rgba (RGBA8, rows top-down).
+ *  the GS buffer) of a render target or screen texture, or of the buffer
+ *  drawn into when texture is NULL, to rgba (RGBA8, rows top-down).
  *  Waits for the drawing queued so far. Whole rows of the buffer are read
  *  with libdebug's ps2_screenshot (GS -> EE transfer through VIF1) */
 static GLboolean
-GSKit_ReadPixels (PS2GL_Renderer *self, int x, int y, int width, int height,
-                  GLubyte *rgba)
+GSKit_ReadBuffer (PS2GL_Renderer *self, PS2GL_ImplTexture *texture, int x,
+                  int y, int width, int height, GLubyte *rgba)
 {
     PS2GL_RendererPlatform *p = self->Platform;
     GSGLOBAL *gs = p->Gs;
-    PS2GL_ImplTexture *target = p->RenderTarget;
-    u32 vram = target ? target->Gs.Vram
-                      : gs->ScreenBuffer[gs->ActiveBuffer & 1];
-    int psm = target ? target->Gs.PSM : gs->PSM;
-    int bufWidth = target ? target->Gs.TBW * 64 : gs->Width;
-    int bufHeight = target ? target->Gs.Height : gs->Height;
-    if (!target)
+    if (!texture)
+        texture = p->RenderTarget;
+    if (texture && texture->Screen)
+        texture = NULL; /** the screen being drawn */
+    if (texture && !texture->Block)
+        return GL_FALSE; /** not in VRAM */
+    u32 vram = texture ? texture->Gs.Vram
+                       : gs->ScreenBuffer[gs->ActiveBuffer & 1];
+    int psm = texture ? texture->Gs.PSM : gs->PSM;
+    int bufWidth = texture ? texture->Gs.TBW * 64 : (p->RenderTarget ? p->ScreenWidth : gs->Width);
+    int bufHeight = texture ? texture->Gs.Height : (p->RenderTarget ? p->ScreenHeight : gs->Height);
+    if (!texture)
         bufWidth = (bufWidth + 63) & ~63;
 
     int bpp = psm == GS_PSM_CT32 ? 4 : psm == GS_PSM_CT24 ? 3
@@ -1130,6 +1136,24 @@ GSKit_ReadPixels (PS2GL_Renderer *self, int x, int y, int width, int height,
     dmaKit_wait_fast ();
     gsKit_finish ();
     return GL_TRUE;
+}
+
+static GLboolean
+GSKit_ReadPixels (PS2GL_Renderer *self, int x, int y, int width, int height,
+                  GLubyte *rgba)
+{
+    return GSKit_ReadBuffer (self, NULL, x, y, width, height, rgba);
+}
+
+static GLboolean
+GSKit_ReadTexturePixels (PS2GL_Renderer *self, PS2GL_ImplTexture *texture,
+                         GLubyte *rgba)
+{
+    if (!texture->Block && !texture->Screen)
+        return GL_FALSE;
+    int w = texture->Screen ? self->GetWidth (self) : texture->Gs.Width;
+    int h = texture->Screen ? self->GetHeight (self) : texture->Gs.Height;
+    return GSKit_ReadBuffer (self, texture, 0, 0, w, h, rgba);
 }
 
 static GLboolean
@@ -1644,6 +1668,7 @@ PS2GL_InitGSKitRenderer (void)
     self->MakeScreenTexture = GSKit_MakeScreenTexture;
     self->DrawChannelLut = GSKit_DrawChannelLut;
     self->ReadPixels = GSKit_ReadPixels;
+    self->ReadTexturePixels = GSKit_ReadTexturePixels;
 
     return self;
 }

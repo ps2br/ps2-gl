@@ -42,7 +42,7 @@ possible: `tests/host` runs the GL state machine against a mock renderer on the 
 ### Drawing (raylib requirements)
 - All primitives raylib uses: triangles, strips, fans, quads, quad strips,
   polygons, lines, line strips. Blending, depth test/func, alpha test, scissor,
-  `glGetIntegerv`/`glGetFloatv`/`glIsEnabled`, `glGetTexImage` stub.
+  `glGetIntegerv`/`glGetFloatv`/`glIsEnabled`.
 - Clipping in clip space (Sutherland-Hodgman) against the near/far planes and a
   guard band 4x the viewport: geometry crossing the camera is cut instead of
   dropped, and big triangles stay in the GS coordinate range (0..4095). The GS
@@ -113,8 +113,13 @@ PCSX2 timing is close to, not the same as, a real console.
   FINISH, so ps2-gl only waits when something was queued.
 - `ps2_screenshot` clears the CSR FINISH flag; gsKit waits for it before sending the next
   queue (it would hang on the next frame), so ps2-gl sends a FINISH packet afterwards.
-- raylib's `TakeScreenshot()` / `LoadImageFromScreen()` work on top of it; the CI sample
-  reads back blend colors and saves a PNG.
+- `glGetTexImage`: normal textures are converted from their RAM copy (the GS image
+  is uploaded from it, palettes expanded, alpha 0x80 -> 255); render targets and the
+  screen texture are read from VRAM with the same transfer (hook `ReadTexturePixels`),
+  first row first, no flip (a render target stores OpenGL rows bottom-up already).
+- raylib's `TakeScreenshot()` / `LoadImageFromScreen()` / `LoadImageFromTexture()` work
+  on top of them; the CI sample reads back blend colors, a texture and a render texture,
+  and saves a PNG.
 - MODULATE precision: raylib draws shapes with a white texel of the font texture, the GS
   computes texel * color >> 7, so 255 * 100 >> 7 = 199 where OpenGL gives 200 (odd values
   can't be reached with a 255 texel). Untextured colors are rounded (they were truncated).
@@ -197,8 +202,6 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 - `BLEND_MULTIPLIED` and `BLEND_ALPHA_PREMULTIPLY`: would need two passes or a
   different formula (e.g. multiply as destination * source alpha with the color
   moved to alpha).
-- `glGetTexImage` for real (raylib `LoadImageFromTexture()` of a render texture): same
-  transfer as `glReadPixels`.
 - VU1 rendering for heavy 3D scenes, decided after the real hardware numbers.
 - Confirm the pixel center fix and the channel shuffle on a real console.
 - `GL_PS2_channel_lut` cost on hardware (one sprite per 4 pixels per channel).

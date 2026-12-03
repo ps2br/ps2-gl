@@ -173,6 +173,10 @@ struct ps2gl_renderer_t
      *  the drawing. May be NULL */
     GLboolean (*ReadPixels) (PS2GL_Renderer *, int x, int y, int width,
                              int height, GLubyte *rgba);
+    /** Copies the whole image of a render target or screen texture (first
+     *  row first) to rgba, RGBA8; waits for the drawing. May be NULL */
+    GLboolean (*ReadTexturePixels) (PS2GL_Renderer *, PS2GL_ImplTexture *,
+                                    GLubyte *rgba);
     GLboolean (*DrawChannelLut) (PS2GL_Renderer *, PS2GL_ImplTexture *,
                                  const u32 *const luts[3], int sx, int sy,
                                  int width, int height, int dx, int dy);

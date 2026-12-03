@@ -653,21 +653,101 @@ PS2GL_PixelsSize (GLsizei width, GLsizei height, GLenum format, GLenum type)
     return (size_t)width * height * (components ? components : 4) * typeSize;
 }
 
+/** GS alpha (0x80 = 1.0) to OpenGL alpha */
+static inline GLubyte
+PS2GL_GLAlpha (u32 alpha)
+{
+    return alpha >= 0x80 ? 255 : (GLubyte)(alpha * 2);
+}
+
+/** RGBA8 to the client format (GL_RGBA: nothing to do) */
+static void
+PS2GL_PackPixels (GLvoid *pixels, const GLubyte *rgba, size_t count,
+                  GLenum format)
+{
+    GLubyte *out = pixels;
+    if (format == GL_RGB)
+        for (size_t i = 0; i < count; i++)
+        {
+            out[i * 3] = rgba[i * 4];
+            out[i * 3 + 1] = rgba[i * 4 + 1];
+            out[i * 3 + 2] = rgba[i * 4 + 2];
+        }
+}
+
 void
 glGetTexImage (GLenum target, GLint level, GLenum format, GLenum type,
                GLvoid *pixels)
 {
-    if (target != GL_TEXTURE_2D || gl.Tex.BoundTexture == 0 || !pixels)
+    if (target != GL_TEXTURE_2D || level < 0)
+    {
+        gl.CurrentError = level < 0 ? GL_INVALID_VALUE : GL_INVALID_ENUM;
+        return;
+    }
+    if ((format != GL_RGBA && format != GL_RGB) || type != GL_UNSIGNED_BYTE)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+    if (gl.Tex.BoundTexture == 0 || !pixels)
     {
         gl.CurrentError = GL_INVALID_OPERATION;
         return;
     }
 
-    /** TODO: download the texture from the GS VRAM.
-     *  Until then the pixels are returned zeroed. */
     PS2GL_Texture *tex = &gl.Tex.Textures[gl.Tex.BoundTexture];
-    (void)level;
-    memset (pixels, 0, PS2GL_PixelsSize (tex->Width, tex->Height, format, type));
+    size_t count = (size_t)tex->Width * tex->Height;
+    /** only the base level exists */
+    if (level != 0 || !tex->ImplTexture || count == 0)
+        return;
+
+    GLubyte *rgba = format == GL_RGBA ? pixels : malloc (count * 4);
+    if (!rgba)
+    {
+        gl.CurrentError = GL_OUT_OF_MEMORY;
+        return;
+    }
+
+    GLboolean ok = GL_TRUE;
+    if (tex->IsRenderTarget || tex->IsScreenTexture)
+    {
+        /** the image only exists in VRAM */
+        PS2GL_Renderer *r = gl.Renderer;
+        ok = r->ReadTexturePixels
+             && r->ReadTexturePixels (r, tex->ImplTexture, rgba);
+    }
+    else
+    {
+        const u8 *mem = gl.Renderer->GetImplTextureMem
+                            ? gl.Renderer->GetImplTextureMem (tex->ImplTexture)
+                            : NULL;
+        ok = mem != NULL;
+        for (size_t i = 0; ok && i < count; i++)
+        {
+            u32 c;
+            if (tex->PaletteBits == 4)
+                c = tex->Palette[(mem[i / 2] >> ((i & 1) * 4)) & 0xF];
+            else if (tex->PaletteBits == 8)
+                c = tex->Palette[mem[i]];
+            else
+                c = mem[i * 4] | mem[i * 4 + 1] << 8 | mem[i * 4 + 2] << 16
+                    | (u32)mem[i * 4 + 3] << 24;
+            rgba[i * 4] = c & 0xFF;
+            rgba[i * 4 + 1] = c >> 8 & 0xFF;
+            rgba[i * 4 + 2] = c >> 16 & 0xFF;
+            rgba[i * 4 + 3] = PS2GL_GLAlpha (c >> 24);
+        }
+    }
+
+    if (!ok)
+    {
+        memset (pixels, 0, PS2GL_PixelsSize (tex->Width, tex->Height, format, type));
+        gl.CurrentError = GL_INVALID_OPERATION;
+    }
+    else
+        PS2GL_PackPixels (pixels, rgba, count, format);
+    if (rgba != pixels)
+        free (rgba);
 }
 
 void
@@ -720,13 +800,7 @@ glReadPixels (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format,
     }
     if (format == GL_RGB)
     {
-        GLubyte *out = pixels;
-        for (size_t i = 0; i < (size_t)width * height; i++)
-        {
-            out[i * 3] = rgba[i * 4];
-            out[i * 3 + 1] = rgba[i * 4 + 1];
-            out[i * 3 + 2] = rgba[i * 4 + 2];
-        }
+        PS2GL_PackPixels (pixels, rgba, (size_t)width * height, format);
         free (rgba);
     }
 }

@@ -73,6 +73,10 @@
   sent and waited for first, so a read stalls the frame: fine for screenshots, not every
   frame.
 
+  `glGetTexImage` (same formats) returns the image of the bound texture: converted from
+  the copy in RAM (palettes expanded) for normal textures, read from VRAM like
+  `glReadPixels` for render targets and the screen texture.
+
 # Blending
   The GS blends with `((A - B) * C >> 7) + D`, where A/B/D are the source color, the
   destination color or 0 and C is the source alpha, the destination alpha or a constant.
@@ -180,7 +184,7 @@
     - [X] glPolygonMode
     - [X] glGetFloatv
     - [X] glReadPixels (GL_RGBA / GL_RGB, GL_UNSIGNED_BYTE)
-    - [ ] glGetTexImage (stub, returns zeroed pixels)
+    - [X] glGetTexImage (GL_RGBA / GL_RGB, GL_UNSIGNED_BYTE)
 
     - [X] glDrawArrays
     - [X] glDrawElements

@@ -35,6 +35,7 @@ static GLboolean MST(PS2GL_Renderer*r,PS2GL_ImplTexture*t,int*w,int*h){free(t->m
 static int nlut, lsx, ldx, lw; static u32 lred[256];
 static GLboolean DCL(PS2GL_Renderer*r,PS2GL_ImplTexture*t,const u32*const l[3],int sx,int sy,int w,int h,int dx,int dy){nlut++;lsx=sx;ldx=dx;lw=w;memcpy(lred,l[0],sizeof lred);return GL_TRUE;}
 static int rpy; static GLboolean RP(PS2GL_Renderer*r,int x,int y,int w,int h,GLubyte*o){rpy=y;for(int j=0;j<h;j++)for(int i=0;i<w*4;i++)o[j*w*4+i]=(GLubyte)(j*16+i);return GL_TRUE;}
+static GLboolean RTP(PS2GL_Renderer*r,PS2GL_ImplTexture*t,GLubyte*o){for(int i=0;i<t->w*t->h*4;i++)o[i]=(GLubyte)(i+7);return GL_TRUE;}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
  PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;r.SetImplTexturePalette=SP;
@@ -326,6 +327,22 @@ int main(){ int fails=0;
    CHECK(rgb[0]==32 && rgb[3]==36 && rgb[12]==0 && rgb[14]==2);
    glReadPixels(0,0,1,1,GL_LUMINANCE,GL_UNSIGNED_BYTE,px); CHECK(glGetError()==GL_INVALID_ENUM);
    r.ReadPixels=NULL; }
+ /* glGetTexImage: RAM textures (32 bits and palettes), render targets */
+ { GLuint gt; GLubyte img[4*4]={10,20,30,255, 40,50,60,128, 70,80,90,0, 10,20,30,255}, out[16], rgb[12];
+   glGenTextures(1,&gt); glBindTexture(GL_TEXTURE_2D,gt);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,img);
+   CHECK(gl.Tex.Textures[gt].PaletteBits==4); /* 3 colors */
+   glGetError(); memset(out,0xAA,16); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,out);
+   CHECK(glGetError()==GL_NO_ERROR && !memcmp(out,img,4) && out[4]==40 && out[7]==128 && out[11]==0 && !memcmp(out+12,img+12,4));
+   PS2GL_SetAutoPalette(GL_FALSE);
+   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,img); CHECK(gl.Tex.Textures[gt].PaletteBits==0);
+   glGetTexImage(GL_TEXTURE_2D,0,GL_RGB,GL_UNSIGNED_BYTE,rgb); CHECK(rgb[0]==10 && rgb[3]==40 && rgb[8]==90 && rgb[11]==30);
+   PS2GL_SetAutoPalette(GL_TRUE);
+   glGetTexImage(GL_TEXTURE_2D,0,GL_LUMINANCE,GL_UNSIGNED_BYTE,out); CHECK(glGetError()==GL_INVALID_ENUM);
+   r.MakeScreenTexture=MST; glTexImageScreenPS2(GL_TEXTURE_2D); glGetError();
+   GLubyte *big=malloc(640*448*4); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,big); CHECK(glGetError()==GL_INVALID_OPERATION); /* no hook */
+   r.ReadTexturePixels=RTP; glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,big); CHECK(glGetError()==GL_NO_ERROR && big[0]==7 && big[5]==12);
+   free(big); r.ReadTexturePixels=NULL; r.MakeScreenTexture=NULL; glDeleteTextures(1,&gt); }
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);
  printf(fails?"%d failures\n":"ALL OK\n",fails); return fails;
