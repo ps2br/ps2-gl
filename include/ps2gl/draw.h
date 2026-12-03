@@ -41,7 +41,8 @@ typedef struct ps2_scissor
 
 typedef struct ps2_draw_context_t
 {
-    PS2GL_Vertex Vertices[PS2GL_DRAW_MAX_VERTICES];
+    /** 16 byte aligned: the VU0 reads the vertices as quadwords */
+    PS2GL_Vertex Vertices[PS2GL_DRAW_MAX_VERTICES] __attribute__ ((aligned (16)));
     int VertexCount;
 
     PS2GL_Color CurrentColor;

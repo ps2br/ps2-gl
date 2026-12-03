@@ -41,9 +41,13 @@ glBegin (GLenum mode)
 typedef struct ps2gl_xvertex_t
 {
     PS2GL_Vertex V; /** attributes, Coords are replaced by window coords */
-    vec4 Clip;      /** clip space position */
-    unsigned Out;   /** bitmask of the clip planes the vertex is outside of */
-} PS2GL_XVertex;
+    vec4 Clip __attribute__ ((aligned (16))); /** clip space position */
+    unsigned Out; /** bitmask of the clip planes the vertex is outside of */
+} __attribute__ ((aligned (16))) PS2GL_XVertex;
+
+/** the VU0 transform moves a vertex as 3 quadwords and the clip position as 1 */
+_Static_assert (sizeof (PS2GL_Vertex) == 48, "PS2GL_Vertex is 3 quadwords");
+_Static_assert (offsetof (PS2GL_XVertex, Clip) == 48, "Clip follows V");
 
 static PS2GL_XVertex xverts[PS2GL_DRAW_MAX_VERTICES];
 
@@ -166,6 +170,127 @@ PS2GL_UpdateMVP (void)
     mvpCache.Valid = GL_TRUE;
 }
 
+/** Bitmask of the planes of PS2GL_PlaneDistance a clip position is outside of */
+static inline unsigned
+PS2GL_OutCode (float cx, float cy, float cz, float cw)
+{
+    float gw = PS2GL_GUARD_BAND * cw;
+    unsigned code = (cz + cw < 0.f) ? 1u : 0u;
+    code |= (cw - cz < 0.f) ? 2u : 0u;
+    code |= (cx + gw < 0.f) ? 4u : 0u;
+    code |= (gw - cx < 0.f) ? 8u : 0u;
+    code |= (cy + gw < 0.f) ? 16u : 0u;
+    code |= (gw - cy < 0.f) ? 32u : 0u;
+    return code;
+}
+
+#if defined(_EE)
+
+/**
+ * VU0 macro mode version: the matrix product, the 6 clip tests (VCLIP)
+ * and the window mapping are vector instructions run by the EE.
+ * vf1-vf4: MVP columns, vf10: clip scale (1/guard band), vf11/vf12: window
+ * scale/offset. Nothing else uses the VU0 registers between the asm blocks.
+ */
+
+/** VCLIP flags (+x -x +y -y +z -z) => PS2GL_OutCode bits */
+static inline unsigned
+PS2GL_ClipFlagsToOut (unsigned c)
+{
+    return ((c & 1u) << 3) | ((c & 2u) << 1) | ((c & 4u) << 3)
+           | ((c & 8u) << 1) | ((c & 16u) >> 3) | ((c & 32u) >> 5);
+}
+
+/** Object space => clip space (+ window space when nothing is clipped) */
+static void
+PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
+{
+    static const float clipScale[4] __attribute__ ((aligned (16)))
+    = { 1.f / PS2GL_GUARD_BAND, 1.f / PS2GL_GUARD_BAND, 1.f, 1.f };
+    float scale[4] __attribute__ ((aligned (16)))
+    = { wmap.ScaleX, wmap.ScaleY, 0.5f, 0.f };
+    float offset[4] __attribute__ ((aligned (16)))
+    = { wmap.OffsetX, wmap.OffsetY, 0.5f, 0.f };
+    mat4x4 m __attribute__ ((aligned (16)));
+    memcpy (m, mvpCache.MVP, sizeof m);
+    const GLboolean affine = mvpCache.Affine;
+    const GLboolean lighting = gl.Caps.Lighting;
+
+    __asm__ volatile ("lqc2    $vf1, 0x00(%0)\n"
+                      "lqc2    $vf2, 0x10(%0)\n"
+                      "lqc2    $vf3, 0x20(%0)\n"
+                      "lqc2    $vf4, 0x30(%0)\n"
+                      "lqc2    $vf10, 0(%1)\n"
+                      "lqc2    $vf11, 0(%2)\n"
+                      "lqc2    $vf12, 0(%3)\n"
+                      :
+                      : "r"(m), "r"(clipScale), "r"(scale), "r"(offset)
+                      : "memory");
+
+    for (int i = 0; i < n; i++, in++, out++)
+    {
+        unsigned flags;
+
+        /** copy the attributes, clip = MVP * (x, y, z, 1), VCLIP against
+         *  (guard band * w, guard band * w, w) */
+        __asm__ volatile ("lqc2    $vf5, 0x00(%1)\n"
+                          "lqc2    $vf13, 0x10(%1)\n"
+                          "lqc2    $vf14, 0x20(%1)\n"
+                          "vmulax.xyzw  $ACC, $vf1, $vf5x\n"
+                          "vmadday.xyzw $ACC, $vf2, $vf5y\n"
+                          "vmaddaz.xyzw $ACC, $vf3, $vf5z\n"
+                          "vmaddw.xyzw  $vf6, $vf4, $vf0w\n"
+                          "sqc2    $vf5, 0x00(%2)\n"
+                          "sqc2    $vf13, 0x10(%2)\n"
+                          "sqc2    $vf14, 0x20(%2)\n"
+                          "vmul.xyzw    $vf7, $vf6, $vf10\n"
+                          "sqc2    $vf6, 0x30(%2)\n"
+                          "vclipw.xyz   $vf7, $vf7w\n"
+                          "vnop\n"
+                          "vnop\n"
+                          "vnop\n"
+                          "vnop\n"
+                          "cfc2    %0, $vi18\n"
+                          : "=r"(flags)
+                          : "r"(in), "r"(out)
+                          : "memory");
+
+        if (out->Clip[3] > 0.f)
+            out->Out = PS2GL_ClipFlagsToOut (flags & 0x3f);
+        else /** VCLIP compares against |w| */
+            out->Out = PS2GL_OutCode (out->Clip[0], out->Clip[1],
+                                      out->Clip[2], out->Clip[3]);
+
+        if (lighting)
+            PS2GL_ApplyLighting (&out->V);
+
+        if (out->Out)
+            continue;
+
+        /** window = offset + scale * clip / w, Normal[0] (the w of the
+         *  first quadword) is kept */
+        if (affine)
+            __asm__ volatile ("vmul.xyz     $vf8, $vf6, $vf11\n"
+                              "vadd.xyz     $vf5, $vf8, $vf12\n"
+                              "sqc2    $vf5, 0x00(%0)\n"
+                              :
+                              : "r"(out)
+                              : "memory");
+        else
+            __asm__ volatile ("vdiv    $Q, $vf0w, $vf6w\n"
+                              "vwaitq\n"
+                              "vmulq.xyz    $vf8, $vf6, $Q\n"
+                              "vmul.xyz     $vf8, $vf8, $vf11\n"
+                              "vadd.xyz     $vf5, $vf8, $vf12\n"
+                              "sqc2    $vf5, 0x00(%0)\n"
+                              :
+                              : "r"(out)
+                              : "memory");
+    }
+}
+
+#else
+
 /** Object space => clip space (+ window space when nothing is clipped) */
 static void
 PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
@@ -174,7 +299,6 @@ PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
     memcpy (m, mvpCache.MVP, sizeof m);
     const GLboolean affine = mvpCache.Affine;
     const GLboolean lighting = gl.Caps.Lighting;
-    const float g = PS2GL_GUARD_BAND;
 
     for (int i = 0; i < n; i++, in++, out++)
     {
@@ -195,17 +319,8 @@ PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
         if (lighting)
             PS2GL_ApplyLighting (&out->V);
 
-        /** same planes as PS2GL_PlaneDistance */
-        float gw = g * cw;
-        unsigned code = (cz + cw < 0.f) ? 1u : 0u;
-        code |= (cw - cz < 0.f) ? 2u : 0u;
-        code |= (cx + gw < 0.f) ? 4u : 0u;
-        code |= (gw - cx < 0.f) ? 8u : 0u;
-        code |= (cy + gw < 0.f) ? 16u : 0u;
-        code |= (gw - cy < 0.f) ? 32u : 0u;
-        out->Out = code;
-
-        if (code)
+        out->Out = PS2GL_OutCode (cx, cy, cz, cw);
+        if (out->Out)
             continue;
 
         if (affine)
@@ -218,6 +333,8 @@ PS2GL_TransformVertices (const PS2GL_Vertex *in, PS2GL_XVertex *out, int n)
             PS2GL_ProjectToWindow (out);
     }
 }
+
+#endif
 
 /** out = a + (b - a) * t, for the clip position and every attribute */
 static void

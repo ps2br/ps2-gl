@@ -25,6 +25,8 @@
     rectangles) are drawn as one GS sprite instead of two triangles.
   - The Model-View-Projection matrix is only recomputed when a matrix changes and
     the perspective divide is skipped for 2D/orthographic projections.
+  - 3D vertices are transformed by the VU0 in macro mode: the matrix product,
+    the clip tests (VCLIP) and the perspective divide are vector instructions.
   - The render state (blending, depth, alpha test, scissor) is only sent to the GS
     when it changes.
 
