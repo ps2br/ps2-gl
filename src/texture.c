@@ -315,6 +315,7 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
     GLboolean renderTarget = tex->IsRenderTarget;
     tex->IsRenderTarget = GL_FALSE;
     tex->IsScreenTexture = GL_FALSE;
+    tex->IsWhite = GL_FALSE;
     if (renderTarget && gl.Fb.DrawingToTexture && gl.Renderer->SetRenderTarget)
         gl.Renderer->SetRenderTarget (gl.Renderer, NULL);
 
@@ -344,6 +345,14 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
         PS2GL_ConvertPixels ((u8 *)rgba, pixels, count, format);
     else
         memset (rgba, 0, count * 4);
+
+    if (pixels && !renderTarget)
+    {
+        size_t i = 0;
+        while (i < count && rgba[i] == 0x80FFFFFFu) /** alpha 0x80 = 1.0 */
+            i++;
+        tex->IsWhite = i == count;
+    }
 
     /** few colors: indices + palette */
     u8 *indices = NULL;
@@ -440,6 +449,7 @@ PS2GL_MakeTextureRenderTarget (GLuint texture)
         return GL_FALSE;
 
     tex->IsRenderTarget = GL_TRUE;
+    tex->IsWhite = GL_FALSE;
     return GL_TRUE;
 }
 
@@ -557,6 +567,7 @@ glTexSubImage2D (GLenum target, GLint level, GLint xoffset, GLint yoffset,
         gl.CurrentError = GL_INVALID_OPERATION;
         return;
     }
+    tex->IsWhite = GL_FALSE;
 
     if (tex->PaletteBits && !PS2GL_DepaletteTexture (tex))
     {
@@ -668,10 +679,54 @@ glReadPixels (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format,
         gl.CurrentError = GL_INVALID_VALUE;
         return;
     }
+    if ((format != GL_RGBA && format != GL_RGB) || type != GL_UNSIGNED_BYTE)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+    if (width == 0 || height == 0)
+        return;
 
-    /** TODO: download the framebuffer from the GS VRAM.
-     *  Until then the pixels are returned zeroed. */
-    (void)x;
-    (void)y;
-    memset (pixels, 0, PS2GL_PixelsSize (width, height, format, type));
+    PS2GL_Renderer *r = gl.Renderer;
+    GLubyte *rgba = NULL;
+    /** the screen is drawn with Y flipped: OpenGL row y is GS row h - 1 - y */
+    GLboolean flip = !gl.Fb.DrawingToTexture;
+    int gsY = flip ? r->GetHeight (r) - y - height : y;
+    if (r->ReadPixels && x >= 0 && gsY >= 0)
+        rgba = format == GL_RGBA ? (GLubyte *)pixels
+                                 : malloc ((size_t)width * height * 4);
+    if (!rgba || !r->ReadPixels (r, x, gsY, width, height, rgba))
+    {
+        /** outside of the buffer or no renderer support */
+        if (rgba && rgba != pixels)
+            free (rgba);
+        memset (pixels, 0, PS2GL_PixelsSize (width, height, format, type));
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+
+    /** OpenGL rows go up, the GS rows go down */
+    size_t rowSize = (size_t)width * 4;
+    if (flip)
+    {
+        GLubyte *top = rgba, *bottom = rgba + (height - 1) * rowSize;
+        for (; top < bottom; top += rowSize, bottom -= rowSize)
+            for (size_t i = 0; i < rowSize; i++)
+            {
+                GLubyte c = top[i];
+                top[i] = bottom[i];
+                bottom[i] = c;
+            }
+    }
+    if (format == GL_RGB)
+    {
+        GLubyte *out = pixels;
+        for (size_t i = 0; i < (size_t)width * height; i++)
+        {
+            out[i * 3] = rgba[i * 4];
+            out[i * 3 + 1] = rgba[i * 4 + 1];
+            out[i * 3 + 2] = rgba[i * 4 + 2];
+        }
+        free (rgba);
+    }
 }

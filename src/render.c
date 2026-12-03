@@ -29,6 +29,7 @@
 #include <kernel.h>
 #include <gsKit.h>
 #include <gsInline.h>
+#include <screenshot.h>
 
 #include "ps2gl/types.h"
 
@@ -112,10 +113,10 @@ GSKit_ClearColor (PS2GL_Renderer *self, PS2GL_Color color)
     int alphaEnable = gs->PrimAlphaEnable;
     gs->PrimAlphaEnable = GS_SETTING_OFF;
 
-    gsKit_clear (gs, GS_SETREG_RGBAQ ((u8)(color[0] * 255.f),
-                                      (u8)(color[1] * 255.f),
-                                      (u8)(color[2] * 255.f),
-                                      (u8)(color[3] * 128.f), 0));
+    gsKit_clear (gs, GS_SETREG_RGBAQ ((u8)(color[0] * 255.f + 0.5f),
+                                      (u8)(color[1] * 255.f + 0.5f),
+                                      (u8)(color[2] * 255.f + 0.5f),
+                                      (u8)(color[3] * 128.f + 0.5f), 0));
 
     gs->PrimAlphaEnable = alphaEnable;
     GSKit_UpdateZBuffer (self);
@@ -1030,6 +1031,107 @@ GSKit_DrawChannelLut (PS2GL_Renderer *self, PS2GL_ImplTexture *src,
     return GL_TRUE;
 }
 
+/** Copies the pixels [x, x + width) x [y, y + height) (rows from the top of
+ *  the GS buffer) of the buffer drawn into to rgba (RGBA8, rows top-down).
+ *  Waits for the drawing queued so far. Whole rows of the buffer are read
+ *  with libdebug's ps2_screenshot (GS -> EE transfer through VIF1) */
+static GLboolean
+GSKit_ReadPixels (PS2GL_Renderer *self, int x, int y, int width, int height,
+                  GLubyte *rgba)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+    PS2GL_ImplTexture *target = p->RenderTarget;
+    u32 vram = target ? target->Gs.Vram
+                      : gs->ScreenBuffer[gs->ActiveBuffer & 1];
+    int psm = target ? target->Gs.PSM : gs->PSM;
+    int bufWidth = target ? target->Gs.TBW * 64 : gs->Width;
+    int bufHeight = target ? target->Gs.Height : gs->Height;
+    if (!target)
+        bufWidth = (bufWidth + 63) & ~63;
+
+    int bpp = psm == GS_PSM_CT32 ? 4 : psm == GS_PSM_CT24 ? 3
+              : psm == GS_PSM_CT16 || psm == GS_PSM_CT16S ? 2 : 0;
+    if (!bpp || x < 0 || y < 0 || x + width > bufWidth
+        || y + height > bufHeight)
+        return GL_FALSE;
+    if (width == 0 || height == 0)
+        return GL_TRUE;
+
+    /** the frame must be drawn up to here (an empty queue sends nothing,
+     *  no FINISH to wait for) */
+    if (gs->CurQueue->tag_size)
+    {
+        gsKit_queue_exec (gs);
+        gsKit_finish ();
+    }
+    dmaKit_wait_fast ();
+
+    /** rows per transfer: one DMA of at most 0xFFFF qwords */
+    int rowBytes = bufWidth * bpp;
+    int rows = (0xFFFF * 16) / rowBytes;
+    if (rows > height)
+        rows = height;
+    while ((rowBytes * rows) & 15)
+        rows--;
+    u8 *buffer = memalign (64, rowBytes * rows);
+    if (!buffer)
+        return GL_FALSE;
+
+    for (int row = 0; row < height;)
+    {
+        int n = height - row < rows ? height - row : rows;
+        /** a last chunk whose size is not whole qwords reads more rows */
+        int read = n;
+        while ((rowBytes * read) & 15)
+            read++;
+        int ry = y + row;
+        if (ry + read > bufHeight)
+            ry = bufHeight - read;
+        ps2_screenshot (buffer, vram / 256, 0, ry, bufWidth, read,
+                        psm == GS_PSM_CT32 ? 0 : psm == GS_PSM_CT24 ? 1 : 2);
+
+        for (int r = 0; r < n; r++)
+        {
+            const u8 *src = buffer + (y + row + r - ry) * rowBytes + x * bpp;
+            GLubyte *dst = rgba + ((row + r) * width) * 4;
+            for (int i = 0; i < width; i++, dst += 4)
+            {
+                if (bpp == 2)
+                {
+                    u32 c = src[i * 2] | src[i * 2 + 1] << 8;
+                    dst[0] = (c & 31) << 3 | (c & 31) >> 2;
+                    dst[1] = (c >> 5 & 31) << 3 | (c >> 5 & 31) >> 2;
+                    dst[2] = (c >> 10 & 31) << 3 | (c >> 10 & 31) >> 2;
+                    dst[3] = c & 0x8000 ? 255 : 0;
+                    continue;
+                }
+                const u8 *c = src + i * bpp;
+                dst[0] = c[0];
+                dst[1] = c[1];
+                dst[2] = c[2];
+                /** alpha 0x80 = 1.0 in the GS */
+                dst[3] = bpp == 3 ? 255 : c[3] >= 0x80 ? 255 : c[3] * 2;
+            }
+        }
+        row += n;
+    }
+    free (buffer);
+
+    /** ps2_screenshot clears the FINISH flag that gsKit waits for before
+     *  sending the next queue: set it again */
+    u64 *d = (u64 *)gs->dma_misc;
+    d[0] = GIF_TAG (1, 1, 0, 0, GSKIT_GIF_FLG_PACKED, 1);
+    d[1] = GIF_AD;
+    d[2] = 0;
+    d[3] = GS_FINISH;
+    dmaKit_wait_fast ();
+    dmaKit_send_ucab (DMA_CHANNEL_GIF, d, 2);
+    dmaKit_wait_fast ();
+    gsKit_finish ();
+    return GL_TRUE;
+}
+
 static GLboolean
 GSKit_MakeScreenTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture,
                          int *width, int *height)
@@ -1217,10 +1319,10 @@ GSKit_SetImplTextureWrap (PS2GL_ImplTexture *self, GLboolean clampS,
 static inline u64
 GSKit_Color (const PS2GL_Vertex *v)
 {
-    return GS_SETREG_RGBAQ ((u8)(CLAMP01 (v->Color[0]) * 255.0f),
-                            (u8)(CLAMP01 (v->Color[1]) * 255.0f),
-                            (u8)(CLAMP01 (v->Color[2]) * 255.0f),
-                            (u8)(CLAMP01 (v->Color[3]) * 128.0f), 0);
+    return GS_SETREG_RGBAQ ((u8)(CLAMP01 (v->Color[0]) * 255.0f + 0.5f),
+                            (u8)(CLAMP01 (v->Color[1]) * 255.0f + 0.5f),
+                            (u8)(CLAMP01 (v->Color[2]) * 255.0f + 0.5f),
+                            (u8)(CLAMP01 (v->Color[3]) * 128.0f + 0.5f), 0);
 }
 
 /** Textured primitives use MODULATE: out = texel * color / 128,
@@ -1228,10 +1330,10 @@ GSKit_Color (const PS2GL_Vertex *v)
 static inline u64
 GSKit_TexColor (const PS2GL_Vertex *v)
 {
-    return GS_SETREG_RGBAQ ((u8)(CLAMP01 (v->Color[0]) * 128.0f),
-                            (u8)(CLAMP01 (v->Color[1]) * 128.0f),
-                            (u8)(CLAMP01 (v->Color[2]) * 128.0f),
-                            (u8)(CLAMP01 (v->Color[3]) * 128.0f), 0);
+    return GS_SETREG_RGBAQ ((u8)(CLAMP01 (v->Color[0]) * 128.0f + 0.5f),
+                            (u8)(CLAMP01 (v->Color[1]) * 128.0f + 0.5f),
+                            (u8)(CLAMP01 (v->Color[2]) * 128.0f + 0.5f),
+                            (u8)(CLAMP01 (v->Color[3]) * 128.0f + 0.5f), 0);
 }
 
 /** Converts a window space depth in [0, 1] into an inverted GS Z value
@@ -1541,6 +1643,7 @@ PS2GL_InitGSKitRenderer (void)
     self->SetRenderTarget = GSKit_SetRenderTarget;
     self->MakeScreenTexture = GSKit_MakeScreenTexture;
     self->DrawChannelLut = GSKit_DrawChannelLut;
+    self->ReadPixels = GSKit_ReadPixels;
 
     return self;
 }

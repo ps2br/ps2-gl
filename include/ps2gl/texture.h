@@ -47,6 +47,10 @@ typedef struct ps2gl_texture_t
     GLboolean IsRenderTarget;
     /** the image is the screen, see glTexImageScreenPS2 */
     GLboolean IsScreenTexture;
+    /** every texel is opaque white (raylib's shapes texture): drawn
+     *  untextured, the GS modulation (texel * color >> 7) can't give back
+     *  every color exactly */
+    GLboolean IsWhite;
 } PS2GL_Texture;
 
 typedef struct ps2_texture_context_t

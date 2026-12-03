@@ -29,7 +29,8 @@ target_link_libraries(ps2gl PRIVATE
     m
     math3d
     gskit
-    gskit_toolkit)
+    gskit_toolkit
+    -ldebug)  # ps2_screenshot (glReadPixels)
 
 install(
     TARGETS ps2gl

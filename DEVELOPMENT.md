@@ -42,7 +42,7 @@ possible: `tests/host` runs the GL state machine against a mock renderer on the 
 ### Drawing (raylib requirements)
 - All primitives raylib uses: triangles, strips, fans, quads, quad strips,
   polygons, lines, line strips. Blending, depth test/func, alpha test, scissor,
-  `glGetIntegerv`/`glGetFloatv`/`glIsEnabled`, `glReadPixels`/`glGetTexImage` stubs.
+  `glGetIntegerv`/`glGetFloatv`/`glIsEnabled`, `glGetTexImage` stub.
 - Clipping in clip space (Sutherland-Hodgman) against the near/far planes and a
   guard band 4x the viewport: geometry crossing the camera is cut instead of
   dropped, and big triangles stay in the GS coordinate range (0..4095). The GS
@@ -101,6 +101,24 @@ PCSX2 timing is close to, not the same as, a real console.
   uploaded again. With the stock gsKit every texture is uploaded again when a
   target is created. A failed reservation may still have evicted textures, so
   the cached texture state is invalidated either way.
+
+### Reading pixels
+- `glReadPixels` reads the screen being drawn or the bound render target (renderer hook
+  `ReadPixels`). It uses `ps2_screenshot` from ps2sdk's libdebug, which does the GS to EE
+  transfer: BITBLTBUF/TRXPOS/TRXREG with TRXDIR = 1, then BUSDIR = 1, VIF1 FDR and a VIF1
+  DMA (channel 1) into memory. It reads whole buffer rows (its SBW comes from the width),
+  at most 1 MB per DMA, then ps2-gl crops and converts (CT32/CT24/CT16 to RGBA8, alpha
+  0x80 to 255) and flips the rows (OpenGL rows go up; render targets are not flipped).
+- Before the transfer the gsKit queue is sent and waited for. An empty queue sends no
+  FINISH, so ps2-gl only waits when something was queued.
+- `ps2_screenshot` clears the CSR FINISH flag; gsKit waits for it before sending the next
+  queue (it would hang on the next frame), so ps2-gl sends a FINISH packet afterwards.
+- raylib's `TakeScreenshot()` / `LoadImageFromScreen()` work on top of it; the CI sample
+  reads back blend colors and saves a PNG.
+- MODULATE precision: raylib draws shapes with a white texel of the font texture, the GS
+  computes texel * color >> 7, so 255 * 100 >> 7 = 199 where OpenGL gives 200 (odd values
+  can't be reached with a 255 texel). Untextured colors are rounded (they were truncated).
+  Textures that are entirely opaque white are drawn untextured.
 
 ### PS2 extensions (`<ps2gl/ps2ext.h>`)
 Listed in `GL_EXTENSIONS`, used by raylib to run its shaders as GS effects:
@@ -179,7 +197,8 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 - `BLEND_MULTIPLIED` and `BLEND_ALPHA_PREMULTIPLY`: would need two passes or a
   different formula (e.g. multiply as destination * source alpha with the color
   moved to alpha).
-- `glReadPixels` for real (`TakeScreenshot()`).
+- `glGetTexImage` for real (raylib `LoadImageFromTexture()` of a render texture): same
+  transfer as `glReadPixels`.
 - VU1 rendering for heavy 3D scenes, decided after the real hardware numbers.
 - Confirm the pixel center fix and the channel shuffle on a real console.
 - `GL_PS2_channel_lut` cost on hardware (one sprite per 4 pixels per channel).

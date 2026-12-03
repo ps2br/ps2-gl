@@ -420,7 +420,9 @@ PS2GL_ActiveTexture (void)
 {
     if (!gl.Caps.Texture2D || gl.Tex.BoundTexture == 0)
         return NULL;
-    return gl.Tex.Textures[gl.Tex.BoundTexture].ImplTexture;
+    const PS2GL_Texture *tex = &gl.Tex.Textures[gl.Tex.BoundTexture];
+    /** white * color = color: exact and faster untextured */
+    return tex->IsWhite ? NULL : tex->ImplTexture;
 }
 
 /** Face culling from the signed area of a triangle in window space (Y grows

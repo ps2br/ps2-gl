@@ -62,6 +62,17 @@
   power of 2 sizes: clamping also keeps the filtering of a 100x60 image from reading
   the unused texels up to 128x64.
 
+  A texture whose texels are all opaque white is drawn untextured: the color is the
+  same, exact and cheaper. Other textures are drawn with the GS MODULATE function
+  (texel * color / 128), whose results can be 1 off the OpenGL ones.
+
+# Reading pixels
+  `glReadPixels` (`GL_RGBA` or `GL_RGB`, `GL_UNSIGNED_BYTE`) reads the screen being drawn
+  or the bound render target back from VRAM (GS to EE transfer through the VIF1, with
+  `ps2_screenshot` from ps2sdk's libdebug: link `-ldebug`). The drawing queued so far is
+  sent and waited for first, so a read stalls the frame: fine for screenshots, not every
+  frame.
+
 # Blending
   The GS blends with `((A - B) * C >> 7) + D`, where A/B/D are the source color, the
   destination color or 0 and C is the source alpha, the destination alpha or a constant.
@@ -168,7 +179,7 @@
   
     - [X] glPolygonMode
     - [X] glGetFloatv
-    - [ ] glReadPixels (stub, returns zeroed pixels)
+    - [X] glReadPixels (GL_RGBA / GL_RGB, GL_UNSIGNED_BYTE)
     - [ ] glGetTexImage (stub, returns zeroed pixels)
 
     - [X] glDrawArrays
