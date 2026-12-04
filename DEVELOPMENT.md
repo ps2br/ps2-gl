@@ -85,8 +85,8 @@ Numbers from the raylib benchmark on PCSX2 (EE time per frame, all at 60 FPS):
 | 150 cubes | 6.4 ms | 6.1 ms |
 | 40 lines of text (1400 glyphs) | 12.0 ms | 8.5 ms |
 
-A console measured 8.06 / 7.11 / 12.38 ms before batching. PCSX2 timing is
-close to, not the same as, a real console.
+On a console: 8.06 -> 5.55 ms (sprites), 7.11 -> 6.48 ms (cubes), 12.38 ->
+8.54 ms (text). PCSX2 timing is close to, not the same as, a real console.
 
 Where a glyph's time went before batching (PCSX2 EE cycles, ~2500 per glyph):
 raylib DrawText/DrawTexturePro and the rl/gl calls ~40%, the quad transform
