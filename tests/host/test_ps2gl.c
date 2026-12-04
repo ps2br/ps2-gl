@@ -256,6 +256,9 @@ int main(){ int fails=0;
    glBegin(GL_TRIANGLES); glVertex2f(10.5f,200); glVertex2f(50,400); glVertex2f(20,300); glEnd();
    CHECK(glEndBoundsPS2(rc)); CHECK(nsprite==n0+1 && ntri==t0+1); /* still drawn */
    CHECK(rc[0]==10 && rc[1]==50 && rc[2]>=290 && rc[2]<=291 && rc[3]>=350 && rc[3]<=351); /* float rounding */
+   glBeginBoundsPS2(); /* edges within 1/32 pixel snap to the whole pixel */
+   glBegin(GL_QUADS); glVertex2f(99.98f,50.02f); glVertex2f(99.98f,80.01f); glVertex2f(260.02f,80.01f); glVertex2f(260.02f,50.02f); glEnd();
+   CHECK(glEndBoundsPS2(rc) && rc[0]==100 && rc[1]==50 && rc[2]==160 && rc[3]==30);
    glBeginBoundsPS2(); /* clamped to the buffer */
    glBegin(GL_QUADS); glVertex2f(-20,-20); glVertex2f(-20,900); glVertex2f(900,900); glVertex2f(900,-20); glEnd();
    CHECK(glEndBoundsPS2(rc) && rc[0]==0 && rc[1]==0 && rc[2]==640 && rc[3]==448);

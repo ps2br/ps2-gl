@@ -142,11 +142,16 @@ glEndBoundsPS2 (GLint *rect)
         return GL_FALSE;
     }
 
+    /** the GS has 1/16 pixel precision: edges within 1/32 of a pixel are
+     *  taken as on it. Without this, rounding errors of the transform (the
+     *  EE FPU doesn't round like a PC) made a 160 pixel wide quad 161 wide
+     *  on a console */
+    const float snap = 1.f / 32.f;
     int w = r->GetWidth (r), h = r->GetHeight (r);
-    int x0 = (int)floorf (bounds.X0 > 0.f ? bounds.X0 : 0.f);
-    int y0 = (int)floorf (bounds.Y0 > 0.f ? bounds.Y0 : 0.f);
-    int x1 = bounds.X1 < (float)w ? (int)ceilf (bounds.X1) : w;
-    int y1 = bounds.Y1 < (float)h ? (int)ceilf (bounds.Y1) : h;
+    int x0 = (int)floorf (bounds.X0 > 0.f ? bounds.X0 + snap : 0.f);
+    int y0 = (int)floorf (bounds.Y0 > 0.f ? bounds.Y0 + snap : 0.f);
+    int x1 = bounds.X1 < (float)w ? (int)ceilf (bounds.X1 - snap) : w;
+    int y1 = bounds.Y1 < (float)h ? (int)ceilf (bounds.Y1 - snap) : h;
 
     if (x1 <= x0 || y1 <= y0)
     {

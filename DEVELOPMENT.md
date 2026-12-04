@@ -132,6 +132,10 @@ Listed in `GL_EXTENSIONS`, used by raylib to run its shaders as GS effects:
 - `GL_PS2_draw_bounds`: `glBeginBoundsPS2` / `glEndBoundsPS2` return the pixel
   rectangle covered by what was drawn in between. It swaps the renderer draw
   functions for tracking wrappers only while active: zero cost otherwise.
+  Edges within 1/32 pixel of a whole pixel snap to it, so float rounding on the
+  EE FPU cannot make the rect one pixel bigger on some frames (a 160-wide quad
+  came out 161 on a console, so every user that sized buffers from the rect
+  reallocated them each frame).
 
 - `GL_PS2_channel_lut`: per-channel color tables, `out = lutR[R] + lutG[G] + lutB[B]`
   (details below). Covers every color matrix (grayscale, sepia, tint, swap) plus
