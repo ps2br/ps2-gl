@@ -73,6 +73,16 @@ possible: `tests/host` runs the GL state machine against a mock renderer on the 
 - The quad path transforms its 4 vertices on the VU0 (clip + window space,
   VCLIP flags of the 4 read once) and compares floats by their bits as
   integers (equality, |x| <= limit): an EE float compare is a compare + branch.
+- **Queue kick**: every 32 KB of drawing (`GSKIT_KICK_BYTES`, checked in
+  `GSKit_Packet` before a new primitive) the gsKit queue is executed: the GS
+  draws that part while the EE writes the next one in the other gsKit queue
+  buffer. Before, the GS only started once the whole frame was written, so EE
+  time + GS time had to fit in 16.6 ms; now it is about the bigger of both.
+  The EE waits for the GS only if the GS is behind (gsKit_finish of the part
+  before). Inline texture uploads are in the queue, so the order is kept. A
+  packet of 0 qwords (the caller adds data after it, GSKit_LutRef) never kicks.
+  PCSX2 does not time the GS: only a console shows the gain (benchmark scene
+  `gs_fill`, build with `-DGSKIT_KICK_BYTES=0x7fffffff` to compare without).
 - Float to integer conversions go through `int`: the EE FPU only converts to
   signed integers, a cast to `u8`/`u32` (or from `u32`) adds a compare and a
   branch (GSKit_Channel). The last sprite color conversion is cached.
@@ -237,10 +247,9 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
   different formula (e.g. multiply as destination * source alpha with the color
   moved to alpha).
 - VU1 rendering for heavy 3D scenes, decided after the real hardware numbers.
-- gsKit queue in cached memory (written back before the DMA): the EE writes
-  every packet to uncached memory now. The difference between a console and
-  PCSX2 (which doesn't model it) puts its cost at 2-4% of a frame at most.
-- Send the queue to the GS in parts during the frame, so the GS draws while the
-  EE builds the rest (today EE time + GS time add up within the 16.6 ms).
+- gsKit queue in cached memory or the scratchpad: the EE writes every packet to
+  uncached memory. After the batching, a console and PCSX2 (which doesn't model
+  it) give the same text time and 1.5% more for sprites: not worth it (a cached
+  queue would also push the game data out of the 8 KB data cache).
 - Confirm the pixel center fix and the channel shuffle on a real console.
 - `GL_PS2_channel_lut` cost on hardware (one sprite per 4 pixels per channel).

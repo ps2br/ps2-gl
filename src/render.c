@@ -1430,10 +1430,27 @@ GSKit_DrawLine (PS2GL_Renderer *self, GLenum shadeModel, PS2GL_Vertex *a,
 #define R_XYZ2 ((u64)GS_XYZ2)
 #define R_NOP ((u64)GIF_NOP)
 
-/** Reserves a packet of qwords data qwords plus its GIF tag */
+/** Bytes of drawing sent to the GS at once: the GS draws them while the EE
+ *  writes the next ones in the other gsKit queue buffer, instead of starting
+ *  once the whole frame is written (EE and GS time then overlap) */
+#ifndef GSKIT_KICK_BYTES
+#define GSKIT_KICK_BYTES (32 * 1024)
+#endif
+
+static void __attribute__ ((noinline)) GSKit_Kick (GSGLOBAL *gs)
+{
+    gsKit_queue_exec (gs);
+}
+
+/** Reserves a packet of qwords data qwords plus its GIF tag. A packet of 0
+ *  qwords is followed by data of the caller (no kick in between) */
 static inline u64 *
 GSKit_Packet (GSGLOBAL *gs, int qwords)
 {
+    GSQUEUE *q = gs->CurQueue;
+    /** the previous primitive is complete: a good place to send the queue */
+    if (qwords && (u8 *)q->pool_cur - (u8 *)q->pool[q->dbuf] >= GSKIT_KICK_BYTES)
+        GSKit_Kick (gs);
     /** GIF_AD packets are never merged by gsKit, the caller writes the
      *  whole GIF tag in the first qword */
     return gsKit_heap_alloc (gs, qwords, qwords * 16, GIF_AD);
