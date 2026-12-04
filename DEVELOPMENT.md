@@ -124,7 +124,12 @@ Numbers from the raylib benchmark on PCSX2 (EE time per frame, all at 60 FPS):
 | 40 lines of text (1400 glyphs) | 12.0 ms | 8.5 ms |
 
 On a console: 8.06 -> 5.55 ms (sprites), 7.11 -> 6.48 ms (cubes), 12.38 ->
-8.54 ms (text). PCSX2 timing is close to, not the same as, a real console.
+8.54 ms (text). With the VU1 path and the EE side work: 5.24 ms (sprites),
+3.10 ms (cubes), 8.25 ms (text). PCSX2 timing is close to, not the same as, a
+real console. The gs_fill scene (1000 sprites between 48 blended full screen
+layers) takes 10.0 ms on a console against 5.7 ms on PCSX2: its layers are
+~13.8 M blended pixels per frame, several ms of GS time that the EE waits for
+when the queue fills (PCSX2 doesn't model the GS speed).
 
 Where a glyph's time went before batching (PCSX2 EE cycles, ~2500 per glyph):
 raylib DrawText/DrawTexturePro and the rl/gl calls ~40%, the quad transform
