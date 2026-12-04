@@ -24,6 +24,7 @@
 void
 glViewport (GLint x, GLint y, GLsizei width, GLsizei height)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.ViewportX = x;
     gl.ViewportY = y;
     gl.ViewportWidth = width;

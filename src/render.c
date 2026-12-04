@@ -53,6 +53,10 @@ struct ps2gl_renderer_platform_t
     GLboolean DepthWrite, DepthTest;
     int ZMask;
     u32 ZMax;      /** Biggest Z value for the current Z buffer format */
+    /** float bits of the last sprite color and its RGBAQ (GSKit_TexColorCached),
+     *  zero bits convert to zero */
+    u32 SpriteColor[4];
+    u64 SpriteRGBAQ;
     u32 ScreenZMax; /** ZMax of the screen Z buffer */
 
     /** textures destroyed during the frame, freed after the queue runs */
@@ -1340,13 +1344,22 @@ GSKit_SetImplTextureWrap (PS2GL_ImplTexture *self, GLboolean clampS,
 
 /** Untextured primitives: RGB is used as is (0..255),
  *  alpha 0x80 means fully opaque for the GS blending unit */
+/** A color channel in [0, scale]. Converted through int: the EE FPU only
+ *  converts to signed integers, a conversion to an unsigned type adds a
+ *  compare and a branch (same result, the value is already clamped) */
+static inline u64
+GSKit_Channel (float c, float scale)
+{
+    return (u64)(int)(CLAMP01 (c) * scale + 0.5f);
+}
+
 static inline u64
 GSKit_Color (const PS2GL_Vertex *v)
 {
-    return GS_SETREG_RGBAQ ((u8)(CLAMP01 (v->Color[0]) * 255.0f + 0.5f),
-                            (u8)(CLAMP01 (v->Color[1]) * 255.0f + 0.5f),
-                            (u8)(CLAMP01 (v->Color[2]) * 255.0f + 0.5f),
-                            (u8)(CLAMP01 (v->Color[3]) * 128.0f + 0.5f), 0);
+    return GS_SETREG_RGBAQ (GSKit_Channel (v->Color[0], 255.0f),
+                            GSKit_Channel (v->Color[1], 255.0f),
+                            GSKit_Channel (v->Color[2], 255.0f),
+                            GSKit_Channel (v->Color[3], 128.0f), 0);
 }
 
 /** Textured primitives use MODULATE: out = texel * color / 128,
@@ -1354,10 +1367,26 @@ GSKit_Color (const PS2GL_Vertex *v)
 static inline u64
 GSKit_TexColor (const PS2GL_Vertex *v)
 {
-    return GS_SETREG_RGBAQ ((u8)(CLAMP01 (v->Color[0]) * 128.0f + 0.5f),
-                            (u8)(CLAMP01 (v->Color[1]) * 128.0f + 0.5f),
-                            (u8)(CLAMP01 (v->Color[2]) * 128.0f + 0.5f),
-                            (u8)(CLAMP01 (v->Color[3]) * 128.0f + 0.5f), 0);
+    return GS_SETREG_RGBAQ (GSKit_Channel (v->Color[0], 128.0f),
+                            GSKit_Channel (v->Color[1], 128.0f),
+                            GSKit_Channel (v->Color[2], 128.0f),
+                            GSKit_Channel (v->Color[3], 128.0f), 0);
+}
+
+/** GSKit_TexColor of the last sprite: text and sprites in a row mostly
+ *  share their color */
+static inline u64
+GSKit_TexColorCached (PS2GL_RendererPlatform *p, const PS2GL_Vertex *v)
+{
+    const u32 *c = (const u32 *)v->Color;
+    if (c[0] != p->SpriteColor[0] || c[1] != p->SpriteColor[1]
+        || c[2] != p->SpriteColor[2] || c[3] != p->SpriteColor[3])
+    {
+        for (int k = 0; k < 4; k++)
+            p->SpriteColor[k] = c[k];
+        p->SpriteRGBAQ = GSKit_TexColor (v);
+    }
+    return p->SpriteRGBAQ;
 }
 
 /** Converts a window space depth in [0, 1] into an inverted GS Z value
@@ -1365,7 +1394,7 @@ GSKit_TexColor (const PS2GL_Vertex *v)
 static inline int
 GSKit_DepthToZ (PS2GL_Renderer *self, float depth)
 {
-    return (int)((1.0f - CLAMP01 (depth)) * (float)self->Platform->ZMax);
+    return (int)((1.0f - CLAMP01 (depth)) * (float)(int)self->Platform->ZMax);
 }
 
 static void
@@ -1437,8 +1466,8 @@ static inline u64
 GSKit_TexUV (const PS2GL_ImplTexture *texture, const PS2GL_Vertex *v)
 {
     return GS_SETREG_UV (
-        GSKit_UV (v->TexCoords[0], texture->Gs.Width, texture->UMax),
-        GSKit_UV (v->TexCoords[1], texture->Gs.Height, texture->VMax));
+        GSKit_UV (v->TexCoords[0], (float)(int)texture->Gs.Width, texture->UMax),
+        GSKit_UV (v->TexCoords[1], (float)(int)texture->Gs.Height, texture->VMax));
 }
 
 static inline u64
@@ -1542,7 +1571,7 @@ GSKit_DrawSprite (PS2GL_Renderer *self, PS2GL_Vertex *a, PS2GL_Vertex *b,
     *d++ = R_PRIM | R_RGBAQ << 4 | R_UV << 8 | R_XYZ2 << 12 | R_UV << 16
            | R_XYZ2 << 20;
     *d++ = GSKit_Prim (gs, GS_PRIM_PRIM_SPRITE, 0, 1);
-    *d++ = GSKit_TexColor (b);
+    *d++ = GSKit_TexColorCached (self->Platform, b);
     *d++ = GSKit_TexUV (texture, a);
     *d++ = GSKit_XYZ (self, a);
     *d++ = GSKit_TexUV (texture, b);

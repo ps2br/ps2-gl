@@ -77,6 +77,7 @@ PS2GL_MatrixMultiply (mat4x4 out, const mat4x4 a, const mat4x4 b)
 void
 glMatrixMode (GLenum mode)
 {
+    PS2GL_FLUSH_QUADS ();
     switch (mode)
     {
     case GL_MODELVIEW:
@@ -96,6 +97,7 @@ glMatrixMode (GLenum mode)
 void
 glLoadIdentity (void)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Matrix.Serial++;
     if (gl.Matrix.Mode == GL_MODELVIEW)
     {
@@ -110,6 +112,7 @@ glLoadIdentity (void)
 PS2GL_HOT void
 glPushMatrix (void)
 {
+    PS2GL_FLUSH_QUADS ();
 
     if (gl.Matrix.Mode == GL_MODELVIEW)
     {
@@ -136,6 +139,7 @@ glPushMatrix (void)
 PS2GL_HOT void
 glPopMatrix (void)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Matrix.Serial++;
     if (gl.Matrix.Mode == GL_MODELVIEW)
     {
@@ -164,6 +168,7 @@ glPopMatrix (void)
 void
 glMultMatrixf (const GLfloat *m)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Matrix.Serial++;
     mat4x4 temp;
     memcpy(temp, m, sizeof(temp));
@@ -179,6 +184,7 @@ glMultMatrixf (const GLfloat *m)
 PS2GL_HOT void
 glTranslatef (GLfloat x, GLfloat y, GLfloat z)
 {
+    PS2GL_FLUSH_QUADS ();
     GLfloat m[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1 };
 
     glMultMatrixf (m);
@@ -187,6 +193,7 @@ glTranslatef (GLfloat x, GLfloat y, GLfloat z)
 void
 glScalef (GLfloat x, GLfloat y, GLfloat z)
 {
+    PS2GL_FLUSH_QUADS ();
     GLfloat m[16] = { x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1 };
 
     glMultMatrixf (m);
@@ -195,6 +202,7 @@ glScalef (GLfloat x, GLfloat y, GLfloat z)
 void
 glRotatef (GLfloat angle, GLfloat x, GLfloat y, GLfloat z)
 {
+    PS2GL_FLUSH_QUADS ();
     GLfloat len = sqrtf (x * x + y * y + z * z);
     if (len == 0.f)
         return;
@@ -233,6 +241,7 @@ void
 glOrtho (GLdouble left, GLdouble right, GLdouble bottom, GLdouble top,
          GLdouble znear, GLdouble zfar)
 {
+    PS2GL_FLUSH_QUADS ();
     GLfloat m[16] = { 0 };
 
     m[0] = 2.0f / (right - left);
@@ -252,6 +261,7 @@ void
 glFrustum (GLdouble left, GLdouble right, GLdouble bottom, GLdouble top,
            GLdouble znear, GLdouble zfar)
 {
+    PS2GL_FLUSH_QUADS ();
     GLfloat m[16] = { 0 };
 
     m[0] = (2.0f * znear) / (right - left);
@@ -274,6 +284,7 @@ glFrustum (GLdouble left, GLdouble right, GLdouble bottom, GLdouble top,
 void
 glLoadMatrixf (const GLfloat *m)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Matrix.Serial++;
     memcpy (*PS2GL_CurrentMatrix (), m, sizeof (mat4x4));
 }

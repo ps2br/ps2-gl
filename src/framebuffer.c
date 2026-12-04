@@ -67,6 +67,7 @@ PS2GL_IsFramebufferTarget (GLenum target)
 void
 glGenFramebuffersEXT (GLsizei n, GLuint *framebuffers)
 {
+    PS2GL_FLUSH_QUADS ();
     if (n < 0)
     {
         gl.CurrentError = GL_INVALID_VALUE;
@@ -94,6 +95,7 @@ glGenFramebuffersEXT (GLsizei n, GLuint *framebuffers)
 void
 glDeleteFramebuffersEXT (GLsizei n, const GLuint *framebuffers)
 {
+    PS2GL_FLUSH_QUADS ();
     for (GLsizei i = 0; i < n; i++)
     {
         GLuint id = framebuffers[i];
@@ -113,6 +115,7 @@ glDeleteFramebuffersEXT (GLsizei n, const GLuint *framebuffers)
 void
 glBindFramebufferEXT (GLenum target, GLuint framebuffer)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!PS2GL_IsFramebufferTarget (target))
         return;
 
@@ -133,6 +136,7 @@ glBindFramebufferEXT (GLenum target, GLuint framebuffer)
 GLboolean
 glIsFramebufferEXT (GLuint framebuffer)
 {
+    PS2GL_FLUSH_QUADS ();
     return framebuffer && framebuffer < PS2GL_FRAMEBUFFERS_MAX
            && gl.Fb.Framebuffers[framebuffer].Used;
 }
@@ -140,6 +144,7 @@ glIsFramebufferEXT (GLuint framebuffer)
 GLenum
 glCheckFramebufferStatusEXT (GLenum target)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!PS2GL_IsFramebufferTarget (target))
         return 0;
 
@@ -162,6 +167,7 @@ void
 glFramebufferTexture2DEXT (GLenum target, GLenum attachment, GLenum textarget,
                            GLuint texture, GLint level)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!PS2GL_IsFramebufferTarget (target))
         return;
 
@@ -228,6 +234,7 @@ PS2GL_FramebufferTextureChanged (GLuint texture, GLboolean deleted)
 void
 glGenRenderbuffersEXT (GLsizei n, GLuint *renderbuffers)
 {
+    PS2GL_FLUSH_QUADS ();
     if (n < 0)
     {
         gl.CurrentError = GL_INVALID_VALUE;
@@ -255,6 +262,7 @@ glGenRenderbuffersEXT (GLsizei n, GLuint *renderbuffers)
 void
 glDeleteRenderbuffersEXT (GLsizei n, const GLuint *renderbuffers)
 {
+    PS2GL_FLUSH_QUADS ();
     for (GLsizei i = 0; i < n; i++)
     {
         GLuint id = renderbuffers[i];
@@ -274,6 +282,7 @@ glDeleteRenderbuffersEXT (GLsizei n, const GLuint *renderbuffers)
 void
 glBindRenderbufferEXT (GLenum target, GLuint renderbuffer)
 {
+    PS2GL_FLUSH_QUADS ();
     if (target != GL_RENDERBUFFER_EXT)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -295,6 +304,7 @@ void
 glRenderbufferStorageEXT (GLenum target, GLenum internalformat, GLsizei width,
                           GLsizei height)
 {
+    PS2GL_FLUSH_QUADS ();
     if (target != GL_RENDERBUFFER_EXT)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -325,6 +335,7 @@ void
 glFramebufferRenderbufferEXT (GLenum target, GLenum attachment,
                               GLenum renderbuffertarget, GLuint renderbuffer)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!PS2GL_IsFramebufferTarget (target))
         return;
 
@@ -353,6 +364,7 @@ void
 glGetFramebufferAttachmentParameterivEXT (GLenum target, GLenum attachment,
                                           GLenum pname, GLint *params)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!PS2GL_IsFramebufferTarget (target))
         return;
 

@@ -26,6 +26,7 @@
 void
 glClearColor (GLclampf r, GLclampf g, GLclampf b, GLclampf a)
 {
+    PS2GL_FLUSH_QUADS ();
     if (r < 0.f)
         r = 0.f;
     if (r > 1.f)
@@ -55,6 +56,7 @@ glClearColor (GLclampf r, GLclampf g, GLclampf b, GLclampf a)
 void
 glClearDepth (GLclampd depth)
 {
+    PS2GL_FLUSH_QUADS ();
     if (depth < 0.0)
         depth = 0.0;
     if (depth > 1.0)
@@ -67,6 +69,7 @@ glClearDepth (GLclampd depth)
 void
 glClear (GLbitfield mask)
 {
+    PS2GL_FLUSH_QUADS ();
     /** NOTE: gsKit_clear also resets the depth buffer to the far plane,
      *  so GL_DEPTH_BUFFER_BIT is honoured together with the color.
      *  TODO: clear only the depth buffer */

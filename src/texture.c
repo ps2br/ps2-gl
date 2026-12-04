@@ -30,6 +30,7 @@
 void
 glGenTextures (GLsizei n, GLuint *textures)
 {
+    PS2GL_FLUSH_QUADS ();
     if (n < 0)
     {
         gl.CurrentError = GL_INVALID_VALUE;
@@ -70,6 +71,7 @@ void
 glTexCoordPointer (GLint size, GLenum type, GLsizei stride,
                    const GLvoid *pointer)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Tex.CurrentTexCoordsArray.Size = size;
     gl.Tex.CurrentTexCoordsArray.Type = type;
     gl.Tex.CurrentTexCoordsArray.Stride = stride;
@@ -79,6 +81,7 @@ glTexCoordPointer (GLint size, GLenum type, GLsizei stride,
 void
 glDeleteTextures (GLsizei n, const GLuint *textures)
 {
+    PS2GL_FLUSH_QUADS ();
     for (GLsizei i = 0; i < n; i++)
     {
         GLuint id = textures[i];
@@ -274,6 +277,7 @@ glTexImage2D (GLenum target, GLint level, GLint internal_format, GLsizei width,
               GLsizei height, GLint border, GLenum format, GLenum type,
               const GLvoid *pixels)
 {
+    PS2GL_FLUSH_QUADS ();
     (void)internal_format;
     (void)border;
 
@@ -456,6 +460,7 @@ PS2GL_MakeTextureRenderTarget (GLuint texture)
 void
 glTexImageScreenPS2 (GLenum target)
 {
+    PS2GL_FLUSH_QUADS ();
     if (target != GL_TEXTURE_2D)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -529,6 +534,7 @@ glTexSubImage2D (GLenum target, GLint level, GLint xoffset, GLint yoffset,
                  GLsizei width, GLsizei height, GLenum format, GLenum type,
                  const GLvoid *pixels)
 {
+    PS2GL_FLUSH_QUADS ();
     if (target != GL_TEXTURE_2D)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -592,6 +598,7 @@ glTexSubImage2D (GLenum target, GLint level, GLint xoffset, GLint yoffset,
 void
 glTexParameteri (GLenum target, GLenum pname, GLint param)
 {
+    PS2GL_FLUSH_QUADS ();
     if (target != GL_TEXTURE_2D)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -642,6 +649,7 @@ glTexParameteri (GLenum target, GLenum pname, GLint param)
 void
 glTexParameterf (GLenum target, GLenum pname, GLfloat param)
 {
+    PS2GL_FLUSH_QUADS ();
     glTexParameteri (target, pname, (GLint)param);
 }
 
@@ -679,6 +687,7 @@ void
 glGetTexImage (GLenum target, GLint level, GLenum format, GLenum type,
                GLvoid *pixels)
 {
+    PS2GL_FLUSH_QUADS ();
     if (target != GL_TEXTURE_2D || level < 0)
     {
         gl.CurrentError = level < 0 ? GL_INVALID_VALUE : GL_INVALID_ENUM;
@@ -754,6 +763,7 @@ void
 glReadPixels (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format,
               GLenum type, GLvoid *pixels)
 {
+    PS2GL_FLUSH_QUADS ();
     if (width < 0 || height < 0 || !pixels)
     {
         gl.CurrentError = GL_INVALID_VALUE;

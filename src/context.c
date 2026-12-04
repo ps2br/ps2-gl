@@ -30,6 +30,17 @@
 
 PS2GL_Context gl;
 
+/** The renderer SwapBuffers called by the application: the pending quads
+ *  belong to the frame being finished */
+static void (*PS2GL_RendererSwapBuffers) (PS2GL_Renderer *);
+
+static void
+PS2GL_SwapBuffers (PS2GL_Renderer *r)
+{
+    PS2GL_FLUSH_QUADS ();
+    PS2GL_RendererSwapBuffers (r);
+}
+
 void
 PS2GL_Init (PS2GL_Renderer *r)
 {
@@ -39,6 +50,11 @@ PS2GL_Init (PS2GL_Renderer *r)
     memset (&gl.Tex, 0, sizeof gl.Tex);
 
     gl.Renderer = r;
+    if (r->SwapBuffers != PS2GL_SwapBuffers)
+    {
+        PS2GL_RendererSwapBuffers = r->SwapBuffers;
+        r->SwapBuffers = PS2GL_SwapBuffers;
+    }
 
     gl.ViewportWidth = r->GetWidth (r);
     gl.ViewportHeight = r->GetHeight (r);
@@ -109,6 +125,9 @@ PS2GL_Init (PS2GL_Renderer *r)
 void
 PS2GL_Shutdown (void)
 {
+    gl.Draw.PendingQuads = GL_FALSE;
+    if (gl.Renderer && gl.Renderer->SwapBuffers == PS2GL_SwapBuffers)
+        gl.Renderer->SwapBuffers = PS2GL_RendererSwapBuffers;
     for (GLuint id = 1; id < PS2GL_TEXTURES_MAX; id++)
     {
         if (gl.Tex.Textures[id].Used)

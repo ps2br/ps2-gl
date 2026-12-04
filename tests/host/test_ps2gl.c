@@ -50,20 +50,20 @@ int main(){ int fails=0;
  /* raylib-like DrawRectangle(10,20,100,50) as CCW quad */
  glEnable(GL_BLEND);
  glBegin(GL_QUADS); glColor4ub(255,0,0,255);
- glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush();
  CHECK(ntri==2); CHECK(blend);
  CHECK(fabsf(last[0].Coords[0]-10)<1e-3 && fabsf(last[0].Coords[1]-20)<1e-3);
  CHECK(fabsf(last[1].Coords[0]-110)<1e-3 && fabsf(last[1].Coords[1]-70)<1e-3);
  CHECK(fabsf(last[0].Color[0]-1.f)<1e-6 && last[0].Color[1]==0.f);
  /* culling: raylib quads are CCW in GL; enabling back face culling must keep them */
  glEnable(GL_CULL_FACE); ntri=0;
- glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush();
  CHECK(ntri==2);
- glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(110,20); glVertex2f(110,70); glVertex2f(10,70); glEnd();
+ glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(110,20); glVertex2f(110,70); glVertex2f(10,70); glEnd(); glFlush();
  CHECK(ntri==2); /* CW quad culled */
  glDisable(GL_CULL_FACE);
  /* lines */
- glBegin(GL_LINES); glVertex2f(0,0); glVertex2f(5,5); glVertex2f(1,1); glVertex2f(2,2); glEnd(); CHECK(nline==2);
+ glBegin(GL_LINES); glVertex2f(0,0); glVertex2f(5,5); glVertex2f(1,1); glVertex2f(2,2); glEnd(); glFlush(); CHECK(nline==2);
  /* textures: parameters before image must not crash, RGBA alpha converted
     (RGBA32 storage, palettes are tested below) */
  PS2GL_SetAutoPalette(GL_FALSE);
@@ -74,7 +74,7 @@ int main(){ int fails=0;
  CHECK(glGetError()==GL_NO_ERROR);
  unsigned char *m=gl.Tex.Textures[t].ImplTexture->mem; CHECK(m[3]==0x80 && m[7]==0 && m[4]==4);
  glEnable(GL_TEXTURE_2D);
- glBegin(GL_TRIANGLES); glVertex2f(0,0);glVertex2f(0,10);glVertex2f(10,10); glEnd(); CHECK(ntex==1);
+ glBegin(GL_TRIANGLES); glVertex2f(0,0);glVertex2f(0,10);glVertex2f(10,10); glEnd(); glFlush(); CHECK(ntex==1);
  /* glTexSubImage2D updates the RAM copy (RGB row of 1 pixel at x=1) */
  unsigned char sub[3]={9,8,7}; ninval=0;
  glTexSubImage2D(GL_TEXTURE_2D,0,1,0,1,1,GL_RGB,GL_UNSIGNED_BYTE,sub);
@@ -86,30 +86,30 @@ int main(){ int fails=0;
  glDeleteTextures(1,&t); CHECK(!gl.Tex.Textures[t].Used); CHECK(ndestroy==2);
  /* big batch split */
  ntri=0; glDisable(GL_TEXTURE_2D);
- glBegin(GL_TRIANGLES); for(int i=0;i<3*2000;i++) glVertex2f(i%3==1?10:0, i%3==2?10:0); glEnd();
+ glBegin(GL_TRIANGLES); for(int i=0;i<3*2000;i++) glVertex2f(i%3==1?10:0, i%3==2?10:0); glEnd(); glFlush();
  CHECK(ntri==2000);
  /* perspective: behind camera dropped */
  glMatrixMode(GL_PROJECTION); glLoadIdentity(); glFrustum(-1,1,-1,1,1,100);
  glMatrixMode(GL_MODELVIEW); glLoadIdentity(); ntri=0;
- glBegin(GL_TRIANGLES); glVertex3f(0,0,5); glVertex3f(1,0,5); glVertex3f(0,1,5); glEnd(); CHECK(ntri==0);
- glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,1,-5); glEnd(); CHECK(ntri==1);
+ glBegin(GL_TRIANGLES); glVertex3f(0,0,5); glVertex3f(1,0,5); glVertex3f(0,1,5); glEnd(); glFlush(); CHECK(ntri==0);
+ glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,1,-5); glEnd(); glFlush(); CHECK(ntri==1);
  CHECK(last[0].Coords[2]>0 && last[0].Coords[2]<1);
  /* near plane clipping: one vertex behind the near plane => quad => 2 triangles */
- ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,0,5); glEnd(); CHECK(ntri==2);
+ ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,0,5); glEnd(); glFlush(); CHECK(ntri==2);
  for(int k=0;k<3;k++) CHECK(last[k].Coords[2]>=-1e-4 && last[k].Coords[2]<=1+1e-4);
  /* two vertices behind => 1 triangle */
- ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,5); glVertex3f(0,1,5); glEnd(); CHECK(ntri==1);
+ ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,5); glVertex3f(0,1,5); glEnd(); glFlush(); CHECK(ntri==1);
  /* huge triangle is kept inside the guard band */
- ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1000,-1000,-2); glVertex3f(1000,-1000,-2); glVertex3f(0,1000,-2); glEnd(); CHECK(ntri>=1);
+ ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1000,-1000,-2); glVertex3f(1000,-1000,-2); glVertex3f(0,1000,-2); glEnd(); glFlush(); CHECK(ntri>=1);
  for(int k=0;k<3;k++) CHECK(fabsf(last[k].Coords[0])<2048 && fabsf(last[k].Coords[1])<2048);
  /* lines crossing the near plane are clipped, not dropped */
- nline=0; glBegin(GL_LINES); glVertex3f(0,0,-5); glVertex3f(0,0,5); glEnd(); CHECK(nline==1);
- nline=0; glBegin(GL_LINES); glVertex3f(0,0,5); glVertex3f(1,0,5); glEnd(); CHECK(nline==0);
+ nline=0; glBegin(GL_LINES); glVertex3f(0,0,-5); glVertex3f(0,0,5); glEnd(); glFlush(); CHECK(nline==1);
+ nline=0; glBegin(GL_LINES); glVertex3f(0,0,5); glVertex3f(1,0,5); glEnd(); glFlush(); CHECK(nline==0);
  /* farther than the far plane */
- ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-500); glVertex3f(1,-1,-500); glVertex3f(0,1,-500); glEnd(); CHECK(ntri==0);
+ ntri=0; glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-500); glVertex3f(1,-1,-500); glVertex3f(0,1,-500); glEnd(); glFlush(); CHECK(ntri==0);
  /* alpha test */
  CHECK(!glIsEnabled(GL_ALPHA_TEST)); glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER,0.5f); CHECK(glIsEnabled(GL_ALPHA_TEST));
- glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,1,-5); glEnd();
+ glBegin(GL_TRIANGLES); glVertex3f(-1,-1,-5); glVertex3f(1,-1,-5); glVertex3f(0,1,-5); glEnd(); glFlush();
  CHECK(atest && afunc==GL_GREATER && fabsf(aref-0.5f)<1e-6);
  glAlphaFunc(0x1234,0.f); CHECK(glGetError()==GL_INVALID_ENUM); glDisable(GL_ALPHA_TEST);
  /* sprites: axis aligned quads become one sprite when the renderer has DrawSprite */
@@ -117,7 +117,7 @@ int main(){ int fails=0;
  glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1);
  glMatrixMode(GL_MODELVIEW); glLoadIdentity();
  ntri=nsprite=0; glBegin(GL_QUADS); glColor4ub(0,255,0,255);
- glVertex2f(110,70); glVertex2f(110,20); glVertex2f(10,20); glVertex2f(10,70); glEnd();
+ glVertex2f(110,70); glVertex2f(110,20); glVertex2f(10,20); glVertex2f(10,70); glEnd(); glFlush();
  CHECK(nsprite==1 && ntri==0 && stex==NULL);
  CHECK(sa.Coords[0]==10 && sa.Coords[1]==20 && sb.Coords[0]==110 && sb.Coords[1]==70);
  CHECK(sb.Color[1]==1.f && sb.Color[0]==0.f);
@@ -126,38 +126,71 @@ int main(){ int fails=0;
    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,px); glEnable(GL_TEXTURE_2D);
    nsprite=ntex=0; glBegin(GL_QUADS);
    glTexCoord2f(1,0); glVertex2f(10,20); glTexCoord2f(1,1); glVertex2f(10,70);
-   glTexCoord2f(0,1); glVertex2f(110,70); glTexCoord2f(0,0); glVertex2f(110,20); glEnd();
+   glTexCoord2f(0,1); glVertex2f(110,70); glTexCoord2f(0,0); glVertex2f(110,20); glEnd(); glFlush();
    CHECK(nsprite==1 && ntex==0 && stex!=NULL);
    CHECK(sa.TexCoords[0]==1 && sa.TexCoords[1]==0 && sb.TexCoords[0]==0 && sb.TexCoords[1]==1);
    /* rotated texture mapping can't be a sprite */
    nsprite=ntex=0; glBegin(GL_QUADS);
    glTexCoord2f(0,0); glVertex2f(10,20); glTexCoord2f(1,0); glVertex2f(10,70);
-   glTexCoord2f(1,1); glVertex2f(110,70); glTexCoord2f(0,1); glVertex2f(110,20); glEnd();
+   glTexCoord2f(1,1); glVertex2f(110,70); glTexCoord2f(0,1); glVertex2f(110,20); glEnd(); glFlush();
    CHECK(nsprite==0 && ntex==2);
    glDisable(GL_TEXTURE_2D); glDeleteTextures(1,&t); }
  /* rotated quad, different vertex colors and culled quads */
- nsprite=ntri=0; glBegin(GL_QUADS); glVertex2f(60,10); glVertex2f(10,60); glVertex2f(60,110); glVertex2f(110,60); glEnd();
+ nsprite=ntri=0; glBegin(GL_QUADS); glVertex2f(60,10); glVertex2f(10,60); glVertex2f(60,110); glVertex2f(110,60); glEnd(); glFlush();
  CHECK(nsprite==0 && ntri==2);
  nsprite=ntri=0; glBegin(GL_QUADS); glColor4ub(255,0,0,255); glVertex2f(10,20); glVertex2f(10,70);
- glColor4ub(0,0,255,255); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ glColor4ub(0,0,255,255); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush();
  CHECK(nsprite==0 && ntri==2);
  glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
- nsprite=ntri=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(110,20); glVertex2f(110,70); glVertex2f(10,70); glEnd();
+ nsprite=ntri=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(110,20); glVertex2f(110,70); glVertex2f(10,70); glEnd(); glFlush();
  CHECK(nsprite==0 && ntri==0);
  glDisable(GL_CULL_FACE);
  /* matrices changed between batches are picked up */
  glTranslatef(5,0,0);
- nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush();
  CHECK(nsprite==1 && sa.Coords[0]==15);
  glLoadIdentity();
  /* viewport changed between batches is picked up (cached window mapping) */
  glViewport(0,0,320,224);
- nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd();
+ nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush();
  CHECK(nsprite==1 && sa.Coords[0]==5 && sb.Coords[0]==55);
  glViewport(0,0,640,448);
  /* blending changed between batches is picked up (cached render state) */
- glDisable(GL_BLEND); glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); CHECK(!blend);
- glEnable(GL_BLEND); glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); CHECK(blend);
+ glDisable(GL_BLEND); glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush(); CHECK(!blend);
+ glEnable(GL_BLEND); glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush(); CHECK(blend);
+ /* GL_QUADS in a row are drawn together: raylib text switches texturing
+    off and on around every glyph, the pending quads keep their texture */
+ { GLuint t[2]; GLubyte px[16]={0}; glGenTextures(2,t);
+   for(int k=0;k<2;k++){ glBindTexture(GL_TEXTURE_2D,t[k]); glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,px); }
+   PS2GL_ImplTexture *i0=gl.Tex.Textures[t[0]].ImplTexture, *i1=gl.Tex.Textures[t[1]].ImplTexture;
+   nsprite=0;
+   for(int k=0;k<3;k++){ glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D,t[0]);
+     glBegin(GL_QUADS); glTexCoord2f(0,0); glVertex2f(10+20*k,20); glTexCoord2f(0,1); glVertex2f(10+20*k,30);
+     glTexCoord2f(1,1); glVertex2f(20+20*k,30); glTexCoord2f(1,0); glVertex2f(20+20*k,20); glEnd();
+     glDisable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D,0); }
+   CHECK(nsprite==0 && gl.Draw.PendingQuads && gl.Draw.VertexCount==12); /* still pending */
+   glFlush(); CHECK(nsprite==3 && stex==i0 && sa.Coords[0]==50 && !gl.Draw.PendingQuads);
+   /* another texture: the pending quads are drawn first, with their texture */
+   glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D,t[0]); nsprite=0;
+   glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,30); glVertex2f(20,30); glVertex2f(20,20); glEnd();
+   glBindTexture(GL_TEXTURE_2D,t[1]);
+   glBegin(GL_QUADS); glVertex2f(30,20); glVertex2f(30,30); glVertex2f(40,30); glVertex2f(40,20); glEnd();
+   CHECK(nsprite==1 && stex==i0 && sa.Coords[0]==10);
+   /* a state change draws them with the state they were given with */
+   glTranslatef(100,0,0); CHECK(nsprite==2 && stex==i1 && sa.Coords[0]==30);
+   glLoadIdentity();
+   /* an incomplete quad is dropped without shifting the next ones */
+   nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,30); glVertex2f(20,30); glVertex2f(20,20); glVertex2f(0,0); glEnd();
+   glBegin(GL_QUADS); glVertex2f(30,20); glVertex2f(30,30); glVertex2f(40,30); glVertex2f(40,20); glEnd();
+   glFlush(); CHECK(nsprite==2 && sa.Coords[0]==30);
+   /* more quads than the vertex buffer holds */
+   nsprite=0; glBegin(GL_QUADS);
+   for(int k=0;k<1500;k++){ glVertex2f(10,20); glVertex2f(10,30); glVertex2f(20,30); glVertex2f(20,20); }
+   glEnd(); glFlush(); CHECK(nsprite==1500);
+   /* the frame end draws them */
+   nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,30); glVertex2f(20,30); glVertex2f(20,20); glEnd();
+   CHECK(nsprite==0); r.SwapBuffers(&r); CHECK(nsprite==1 && !gl.Draw.PendingQuads);
+   glDisable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D,0); glDeleteTextures(2,t); }
  /* automatic palettes: <= 16 colors => T4, <= 256 => T8, more => RGBA32 */
  { GLuint t; glGenTextures(1,&t); glBindTexture(GL_TEXTURE_2D,t);
    static GLubyte img[64*64*4];
@@ -210,13 +243,13 @@ int main(){ int fails=0;
    /* raylib BeginTextureMode: viewport and top-left ortho of the texture size */
    glViewport(0,0,320,240); glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,320,240,0,-1,1); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
    glDisable(GL_TEXTURE_2D); nsprite=0;
-   glBegin(GL_QUADS); glVertex2f(10,0); glVertex2f(10,20); glVertex2f(50,20); glVertex2f(50,0); glEnd();
+   glBegin(GL_QUADS); glVertex2f(10,0); glVertex2f(10,20); glVertex2f(50,20); glVertex2f(50,0); glEnd(); glFlush();
    /* like OpenGL, the top of the image is at the end of the texture */
    CHECK(nsprite==1 && fabsf(sa.Coords[0]-10)<1e-3 && fabsf(sa.Coords[1]-220)<1e-3 && fabsf(sb.Coords[1]-240)<1e-3);
    /* counter clockwise triangles stay front facing */
    glEnable(GL_CULL_FACE); ntri=0;
-   glBegin(GL_TRIANGLES); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glEnd(); CHECK(ntri==1);
-   glBegin(GL_TRIANGLES); glVertex2f(10,20); glVertex2f(110,70); glVertex2f(10,70); glEnd(); CHECK(ntri==1);
+   glBegin(GL_TRIANGLES); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glEnd(); glFlush(); CHECK(ntri==1);
+   glBegin(GL_TRIANGLES); glVertex2f(10,20); glVertex2f(110,70); glVertex2f(10,70); glEnd(); glFlush(); CHECK(ntri==1);
    glDisable(GL_CULL_FACE);
    /* the image only exists in VRAM */
    GLubyte px1[4]={1,2,3,4}; glGetError();
@@ -252,15 +285,15 @@ int main(){ int fails=0;
    CHECK((void*)r.DrawSprite==spr && (void*)r.DrawFilledTriangle==tri);
    int n0=nsprite, t0=ntri;
    glBeginBoundsPS2();
-   glBegin(GL_QUADS); glVertex2f(100,50); glVertex2f(100,80); glVertex2f(300,80); glVertex2f(300,50); glEnd();
-   glBegin(GL_TRIANGLES); glVertex2f(10.5f,200); glVertex2f(50,400); glVertex2f(20,300); glEnd();
+   glBegin(GL_QUADS); glVertex2f(100,50); glVertex2f(100,80); glVertex2f(300,80); glVertex2f(300,50); glEnd(); glFlush();
+   glBegin(GL_TRIANGLES); glVertex2f(10.5f,200); glVertex2f(50,400); glVertex2f(20,300); glEnd(); glFlush();
    CHECK(glEndBoundsPS2(rc)); CHECK(nsprite==n0+1 && ntri==t0+1); /* still drawn */
    CHECK(rc[0]==10 && rc[1]==50 && rc[2]>=290 && rc[2]<=291 && rc[3]>=350 && rc[3]<=351); /* float rounding */
    glBeginBoundsPS2(); /* edges within 1/32 pixel snap to the whole pixel */
-   glBegin(GL_QUADS); glVertex2f(99.98f,50.02f); glVertex2f(99.98f,80.01f); glVertex2f(260.02f,80.01f); glVertex2f(260.02f,50.02f); glEnd();
+   glBegin(GL_QUADS); glVertex2f(99.98f,50.02f); glVertex2f(99.98f,80.01f); glVertex2f(260.02f,80.01f); glVertex2f(260.02f,50.02f); glEnd(); glFlush();
    CHECK(glEndBoundsPS2(rc) && rc[0]==100 && rc[1]==50 && rc[2]==160 && rc[3]==30);
    glBeginBoundsPS2(); /* clamped to the buffer */
-   glBegin(GL_QUADS); glVertex2f(-20,-20); glVertex2f(-20,900); glVertex2f(900,900); glVertex2f(900,-20); glEnd();
+   glBegin(GL_QUADS); glVertex2f(-20,-20); glVertex2f(-20,900); glVertex2f(900,900); glVertex2f(900,-20); glEnd(); glFlush();
    CHECK(glEndBoundsPS2(rc) && rc[0]==0 && rc[1]==0 && rc[2]==640 && rc[3]==448);
    glGetError(); CHECK(!glEndBoundsPS2(rc) && glGetError()==GL_INVALID_OPERATION);
    CHECK(strstr((const char*)glGetString(GL_EXTENSIONS),"GL_PS2_draw_bounds")!=NULL);
@@ -303,7 +336,7 @@ int main(){ int fails=0;
  }
  /* blend equation */
  { glEnable(GL_BLEND); glBlendEquation(GL_FUNC_SUBTRACT); CHECK(glGetError()==GL_NO_ERROR);
-   glBegin(GL_TRIANGLES); glVertex2f(0,0); glVertex2f(1,0); glVertex2f(0,1); glEnd();
+   glBegin(GL_TRIANGLES); glVertex2f(0,0); glVertex2f(1,0); glVertex2f(0,1); glEnd(); glFlush();
    CHECK(blend && beq==GL_FUNC_SUBTRACT);
    glBlendEquation(GL_MAX); CHECK(glGetError()==GL_INVALID_OPERATION);
    glBlendEquation(0x1234); CHECK(glGetError()==GL_INVALID_ENUM);
@@ -313,10 +346,10 @@ int main(){ int fails=0;
    glGenTextures(1,&wt); glBindTexture(GL_TEXTURE_2D,wt); glEnable(GL_TEXTURE_2D);
    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,1,0,GL_RGBA,GL_UNSIGNED_BYTE,white);
    CHECK(gl.Tex.Textures[wt].IsWhite);
-   int t0=ntri, x0=ntex; glBegin(GL_TRIANGLES); glTexCoord2f(0,0); glVertex2f(0,0); glVertex2f(1,0); glVertex2f(0,1); glEnd();
+   int t0=ntri, x0=ntex; glBegin(GL_TRIANGLES); glTexCoord2f(0,0); glVertex2f(0,0); glVertex2f(1,0); glVertex2f(0,1); glEnd(); glFlush();
    CHECK(ntri==t0+1 && ntex==x0);
    glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,grey); CHECK(!gl.Tex.Textures[wt].IsWhite);
-   glBegin(GL_TRIANGLES); glVertex2f(0,0); glVertex2f(1,0); glVertex2f(0,1); glEnd(); CHECK(ntex==x0+1);
+   glBegin(GL_TRIANGLES); glVertex2f(0,0); glVertex2f(1,0); glVertex2f(0,1); glEnd(); glFlush(); CHECK(ntex==x0+1);
    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,grey); CHECK(!gl.Tex.Textures[wt].IsWhite);
    glDisable(GL_TEXTURE_2D); glDeleteTextures(1,&wt); }
  /* glReadPixels */

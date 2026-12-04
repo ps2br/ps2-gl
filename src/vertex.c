@@ -92,6 +92,7 @@ void
 glVertexPointer (GLint size, GLenum type, GLsizei stride,
                  const GLvoid *pointer)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Draw.CurrentVertexArray.Size = size;
     gl.Draw.CurrentVertexArray.Type = type;
     gl.Draw.CurrentVertexArray.Stride = stride;

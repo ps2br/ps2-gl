@@ -45,6 +45,13 @@ typedef struct ps2_draw_context_t
     PS2GL_Vertex Vertices[PS2GL_DRAW_MAX_VERTICES] __attribute__ ((aligned (16)));
     int VertexCount;
 
+    /** GL_QUADS of glBegin/glEnd pairs in a row are drawn together: glEnd
+     *  leaves them pending, the next glBegin appends to them when the mode
+     *  and texture are the same. Any other GL call flushes them first */
+    GLboolean PendingQuads;
+    GLboolean PendingTexture2D;
+    GLuint PendingBoundTexture;
+
     PS2GL_Color CurrentColor;
     PS2GL_Color ClearColor;
     GLclampf ClearDepth;
@@ -82,5 +89,8 @@ typedef struct ps2_draw_context_t
 /** Forgets the render state and matrices cached by glEnd, they are sent
  *  to the renderer again on the next draw */
 void PS2GL_InvalidateDrawCaches (void);
+
+/** Draws the pending GL_QUADS (see PendingQuads) */
+void PS2GL_FlushQuads (void);
 
 #endif

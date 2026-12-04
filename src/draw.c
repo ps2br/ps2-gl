@@ -33,6 +33,16 @@
 PS2GL_HOT void
 glBegin (GLenum mode)
 {
+    if (gl.Draw.PendingQuads)
+    {
+        /** more quads with the same texture: appended to the pending ones
+         *  (any other state change already flushed them) */
+        if (mode == GL_QUADS && gl.Caps.Texture2D == gl.Draw.PendingTexture2D
+            && gl.Tex.BoundTexture == gl.Draw.PendingBoundTexture
+            && gl.Draw.VertexCount <= PS2GL_DRAW_MAX_VERTICES - 64)
+            return;
+        PS2GL_FlushQuads ();
+    }
     gl.Draw.VertexCount = 0;
     gl.Draw.CurrentMode = mode;
 }
@@ -499,6 +509,20 @@ PS2GL_RasterTriangle (PS2GL_Vertex *a, PS2GL_Vertex *b, PS2GL_Vertex *c)
     }
 }
 
+static inline u32
+PS2GL_FloatBits (float f)
+{
+    union { float f; u32 u; } x = { .f = f };
+    return x.u;
+}
+
+static inline float
+PS2GL_BitsFloat (u32 u)
+{
+    union { u32 u; float f; } x = { .u = u };
+    return x.f;
+}
+
 static inline GLboolean
 PS2GL_SameColor (const PS2GL_Vertex *a, const PS2GL_Vertex *b)
 {
@@ -652,6 +676,106 @@ PS2GL_DrawLine (PS2GL_XVertex *xa, PS2GL_XVertex *xb)
                            &b.V);
 }
 
+/** Quad transform of PS2GL_DrawQuadsAffine: clip and window space of 4
+ *  vertices, returns non zero when one is outside of the clip volume
+ *  (|x|, |y| > guard band, |z| > 1, w is 1) */
+#if defined(_EE)
+
+/** VU0 constants (same registers as PS2GL_TransformVertices) */
+static inline void
+PS2GL_QuadSetup (void)
+{
+    static const float clipScale[4] __attribute__ ((aligned (16)))
+    = { 1.f / PS2GL_GUARD_BAND, 1.f / PS2GL_GUARD_BAND, 1.f, 1.f };
+    float scale[4] __attribute__ ((aligned (16)))
+    = { wmap.ScaleX, wmap.ScaleY, 0.5f, 0.f };
+    float offset[4] __attribute__ ((aligned (16)))
+    = { wmap.OffsetX, wmap.OffsetY, 0.5f, 0.f };
+    mat4x4 m __attribute__ ((aligned (16)));
+    memcpy (m, mvpCache.MVP, sizeof m);
+
+    __asm__ volatile ("lqc2    $vf1, 0x00(%0)\n"
+                      "lqc2    $vf2, 0x10(%0)\n"
+                      "lqc2    $vf3, 0x20(%0)\n"
+                      "lqc2    $vf4, 0x30(%0)\n"
+                      "lqc2    $vf10, 0(%1)\n"
+                      "lqc2    $vf11, 0(%2)\n"
+                      "lqc2    $vf12, 0(%3)\n"
+                      :
+                      : "r"(m), "r"(clipScale), "r"(scale), "r"(offset)
+                      : "memory");
+}
+
+#define PS2GL_QUAD_VERTEX(in, out)                                             \
+    "lqc2    $vf5, " in "(%1)\n"                                               \
+    "vmulax.xyzw  $ACC, $vf1, $vf5x\n"                                         \
+    "vmadday.xyzw $ACC, $vf2, $vf5y\n"                                         \
+    "vmaddaz.xyzw $ACC, $vf3, $vf5z\n"                                         \
+    "vmaddw.xyzw  $vf6, $vf4, $vf0w\n"                                         \
+    "vmul.xyzw    $vf7, $vf6, $vf10\n"                                         \
+    "vmul.xyz     $vf8, $vf6, $vf11\n"                                         \
+    "sqc2    $vf6, " out "(%2)\n"                                              \
+    "vclipw.xyz   $vf7, $vf7w\n"                                               \
+    "vadd.xyz     $vf9, $vf8, $vf12\n"                                         \
+    "sqc2    $vf9, " out "(%3)\n"
+
+static inline u32
+PS2GL_QuadTransform (const PS2GL_Vertex *v, u32 clip[4][4], float win[4][4])
+{
+    u32 flags;
+    /** VCLIP shifts the flags of the previous vertices up: 6 bits each */
+    __asm__ volatile (PS2GL_QUAD_VERTEX ("0", "0x00")
+                      PS2GL_QUAD_VERTEX ("48", "0x10")
+                      PS2GL_QUAD_VERTEX ("96", "0x20")
+                      PS2GL_QUAD_VERTEX ("144", "0x30")
+                      "vnop\n"
+                      "vnop\n"
+                      "vnop\n"
+                      "vnop\n"
+                      "cfc2    %0, $vi18\n"
+                      : "=r"(flags)
+                      : "r"(v), "r"(clip), "r"(win)
+                      : "memory");
+    return flags & 0xffffff;
+}
+
+#else
+
+static inline void
+PS2GL_QuadSetup (void)
+{
+}
+
+static inline u32
+PS2GL_QuadTransform (const PS2GL_Vertex *v, u32 clip[4][4], float win[4][4])
+{
+    const mat4x4 *mvp = (const mat4x4 *)&mvpCache.MVP;
+    const u32 gbits = PS2GL_FloatBits (PS2GL_GUARD_BAND),
+              onebits = PS2GL_FloatBits (1.f);
+    u32 outside = 0;
+
+    for (int k = 0; k < 4; k++)
+    {
+        float x = v[k].Coords[0], y = v[k].Coords[1], z = v[k].Coords[2];
+        float cx = (*mvp)[0][0] * x + (*mvp)[1][0] * y + (*mvp)[2][0] * z + (*mvp)[3][0];
+        float cy = (*mvp)[0][1] * x + (*mvp)[1][1] * y + (*mvp)[2][1] * z + (*mvp)[3][1];
+        float cz = (*mvp)[0][2] * x + (*mvp)[1][2] * y + (*mvp)[2][2] * z + (*mvp)[3][2];
+        clip[k][0] = PS2GL_FloatBits (cx);
+        clip[k][1] = PS2GL_FloatBits (cy);
+        clip[k][2] = PS2GL_FloatBits (cz);
+        win[k][0] = wmap.OffsetX + cx * wmap.ScaleX;
+        win[k][1] = wmap.OffsetY + cy * wmap.ScaleY;
+        win[k][2] = 0.5f + 0.5f * cz;
+        /** NaN is outside */
+        outside |= ((clip[k][0] & 0x7fffffff) > gbits)
+                   | ((clip[k][1] & 0x7fffffff) > gbits)
+                   | ((clip[k][2] & 0x7fffffff) > onebits);
+    }
+    return outside;
+}
+
+#endif
+
 /**
  * GL_QUADS with an affine Model-View-Projection (2D, orthographic) and no
  * lighting: the common case of raylib sprites, text and rectangles, drawn
@@ -662,50 +786,38 @@ PS2GL_DrawLine (PS2GL_XVertex *xa, PS2GL_XVertex *xb)
 PS2GL_HOT static void
 PS2GL_DrawQuadsAffine (const PS2GL_Vertex *v, int n)
 {
-    const mat4x4 *mvp = (const mat4x4 *)&mvpCache.MVP;
-    /** clip x/y/z rows (w is 1) */
-    const float x0 = (*mvp)[0][0], x1 = (*mvp)[1][0], x2 = (*mvp)[2][0],
-                x3 = (*mvp)[3][0];
-    const float y0 = (*mvp)[0][1], y1 = (*mvp)[1][1], y2 = (*mvp)[2][1],
-                y3 = (*mvp)[3][1];
-    const float z0 = (*mvp)[0][2], z1 = (*mvp)[1][2], z2 = (*mvp)[2][2],
-                z3 = (*mvp)[3][2];
-    const float g = PS2GL_GUARD_BAND;
-
     PS2GL_ImplTexture *texture = PS2GL_ActiveTexture ();
     const GLboolean flat = gl.Draw.CurrentShadeModel == GL_FLAT;
 
+    /** The checks compare the bits of the floats as integers, without
+     *  the compare + branch of each float comparison on the EE. Bits are
+     *  only equal for equal floats: at worst (0 vs -0) a quad that could
+     *  be a sprite goes through the generic path, drawn the same */
+    u32 clip[4][4] __attribute__ ((aligned (16)));
+    float win[4][4] __attribute__ ((aligned (16)));
+    PS2GL_QuadSetup ();
+
     for (int i = 0; i + 3 < n; i += 4, v += 4)
     {
-        float cx[4], cy[4], cz[4];
-        GLboolean inside = GL_TRUE;
-
-        for (int k = 0; k < 4; k++)
-        {
-            float x = v[k].Coords[0], y = v[k].Coords[1], z = v[k].Coords[2];
-            cx[k] = x0 * x + x1 * y + x2 * z + x3;
-            cy[k] = y0 * x + y1 * y + y2 * z + y3;
-            cz[k] = z0 * x + z1 * y + z2 * z + z3;
-            /** same planes as PS2GL_PlaneDistance with w = 1 */
-            if (cz[k] + 1.f < 0.f || 1.f - cz[k] < 0.f || cx[k] + g < 0.f
-                || g - cx[k] < 0.f || cy[k] + g < 0.f || g - cy[k] < 0.f)
-                inside = GL_FALSE;
-        }
+        u32 outside = PS2GL_QuadTransform (v, clip, win);
+        const u32 cx[4] = { clip[0][0], clip[1][0], clip[2][0], clip[3][0] };
+        const u32 cy[4] = { clip[0][1], clip[1][1], clip[2][1], clip[3][1] };
+        const u32 cz[4] = { clip[0][2], clip[1][2], clip[2][2], clip[3][2] };
 
         const PS2GL_Vertex *a = &v[0], *b = &v[1], *c = &v[2], *d = &v[3];
-        GLboolean sprite = inside && cz[0] == cz[1] && cz[0] == cz[2]
-                           && cz[0] == cz[3];
+        GLboolean sprite
+            = !(outside | (cz[0] ^ cz[1]) | (cz[0] ^ cz[2]) | (cz[0] ^ cz[3]));
 
         /** a-b vertical (vertical == GL_TRUE) or horizontal, the edges
          *  alternate around the rectangle */
         GLboolean vertical = GL_FALSE;
         if (sprite)
         {
-            if (cx[0] == cx[1] && cy[1] == cy[2] && cx[2] == cx[3]
-                && cy[3] == cy[0])
+            if (!((cx[0] ^ cx[1]) | (cy[1] ^ cy[2]) | (cx[2] ^ cx[3])
+                  | (cy[3] ^ cy[0])))
                 vertical = GL_TRUE;
-            else if (!(cy[0] == cy[1] && cx[1] == cx[2] && cy[2] == cy[3]
-                       && cx[3] == cx[0]))
+            else if ((cy[0] ^ cy[1]) | (cx[1] ^ cx[2]) | (cy[2] ^ cy[3])
+                     | (cx[3] ^ cx[0]))
                 sprite = GL_FALSE;
         }
 
@@ -713,25 +825,28 @@ PS2GL_DrawQuadsAffine (const PS2GL_Vertex *v, int n)
         {
             /** u must only depend on x and v on y */
             int s = vertical ? 0 : 1, t = vertical ? 1 : 0;
-            sprite = a->TexCoords[s] == b->TexCoords[s]
-                     && c->TexCoords[s] == d->TexCoords[s]
-                     && b->TexCoords[t] == c->TexCoords[t]
-                     && d->TexCoords[t] == a->TexCoords[t];
+            const u32 *ta = (const u32 *)a->TexCoords, *tb = (const u32 *)b->TexCoords,
+                      *tc = (const u32 *)c->TexCoords, *td = (const u32 *)d->TexCoords;
+            sprite = !((ta[s] ^ tb[s]) | (tc[s] ^ td[s]) | (tb[t] ^ tc[t])
+                       | (td[t] ^ ta[t]));
         }
 
         if (sprite && !flat)
-            sprite = PS2GL_SameColor (a, b) && PS2GL_SameColor (a, c)
-                     && PS2GL_SameColor (a, d);
+        {
+            const u32 *ca = (const u32 *)a->Color, *cb = (const u32 *)b->Color,
+                      *cc = (const u32 *)c->Color, *cd = (const u32 *)d->Color;
+            u32 diff = 0;
+            for (int k = 0; k < 4; k++)
+                diff |= (ca[k] ^ cb[k]) | (ca[k] ^ cc[k]) | (ca[k] ^ cd[k]);
+            sprite = !diff;
+        }
 
         if (sprite)
         {
             /** window space */
-            float ax = wmap.OffsetX + cx[0] * wmap.ScaleX;
-            float ay = wmap.OffsetY + cy[0] * wmap.ScaleY;
-            float cxw = wmap.OffsetX + cx[2] * wmap.ScaleX;
-            float cyw = wmap.OffsetY + cy[2] * wmap.ScaleY;
-            float bx = wmap.OffsetX + cx[1] * wmap.ScaleX;
-            float by = wmap.OffsetY + cy[1] * wmap.ScaleY;
+            float ax = win[0][0], ay = win[0][1];
+            float bx = win[1][0], by = win[1][1];
+            float cxw = win[2][0], cyw = win[2][1];
 
             GLenum polygon_mode;
             if (!PS2GL_FaceModeFromArea (
@@ -749,7 +864,7 @@ PS2GL_DrawQuadsAffine (const PS2GL_Vertex *v, int n)
                 br.Coords[0] = lx ? cxw : ax;
                 tl.Coords[1] = ly ? ay : cyw;
                 br.Coords[1] = ly ? cyw : ay;
-                tl.Coords[2] = br.Coords[2] = 0.5f + 0.5f * cz[0];
+                tl.Coords[2] = br.Coords[2] = win[0][2];
                 tl.TexCoords[0] = lx ? a->TexCoords[0] : c->TexCoords[0];
                 br.TexCoords[0] = lx ? c->TexCoords[0] : a->TexCoords[0];
                 tl.TexCoords[1] = ly ? a->TexCoords[1] : c->TexCoords[1];
@@ -769,6 +884,7 @@ PS2GL_DrawQuadsAffine (const PS2GL_Vertex *v, int n)
         PS2GL_TransformVertices (v, q, 4);
         PS2GL_DrawTriangle (&q[0], &q[1], &q[2]);
         PS2GL_DrawTriangle (&q[0], &q[2], &q[3]);
+        PS2GL_QuadSetup ();
     }
 }
 
@@ -863,9 +979,37 @@ PS2GL_ApplyRenderStateSlow (void)
     appliedStateValid = GL_TRUE;
 }
 
+/** Draws the pending quads with the texture they were given with (the
+ *  rest of the state can't have changed: changes flush them first) */
+void
+PS2GL_FlushQuads (void)
+{
+    int n = gl.Draw.VertexCount;
+    gl.Draw.VertexCount = 0;
+    gl.Draw.PendingQuads = GL_FALSE;
+
+    GLboolean texture2D = gl.Caps.Texture2D;
+    GLuint bound = gl.Tex.BoundTexture;
+    gl.Caps.Texture2D = gl.Draw.PendingTexture2D;
+    gl.Tex.BoundTexture = gl.Draw.PendingBoundTexture;
+
+    PS2GL_DrawQuadsAffine (gl.Draw.Vertices, n);
+
+    gl.Caps.Texture2D = texture2D;
+    gl.Tex.BoundTexture = bound;
+}
+
 PS2GL_HOT void
 glEnd (void)
 {
+    if (gl.Draw.CurrentMode == GL_QUADS)
+    {
+        /** an incomplete quad is dropped, the next ones stay aligned */
+        gl.Draw.VertexCount &= ~3;
+        if (gl.Draw.PendingQuads)
+            return;
+    }
+
     int n = gl.Draw.VertexCount;
     gl.Draw.VertexCount = 0;
 
@@ -879,7 +1023,11 @@ glEnd (void)
     if (gl.Draw.CurrentMode == GL_QUADS && mvpCache.Affine
         && !gl.Caps.Lighting && gl.Renderer->DrawSprite)
     {
-        PS2GL_DrawQuadsAffine (gl.Draw.Vertices, n);
+        /** drawn by PS2GL_FlushQuads, together with the next ones */
+        gl.Draw.VertexCount = n;
+        gl.Draw.PendingQuads = GL_TRUE;
+        gl.Draw.PendingTexture2D = gl.Caps.Texture2D;
+        gl.Draw.PendingBoundTexture = gl.Tex.BoundTexture;
         return;
     }
 
@@ -1072,6 +1220,7 @@ PS2GL_LoadArrayElement (int idx)
 void
 glDrawArrays (GLenum mode, GLint first, GLsizei count)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!gl.Draw.CurrentVertexArray.Enabled
         || !gl.Draw.CurrentVertexArray.Pointer)
     {
@@ -1088,6 +1237,7 @@ glDrawArrays (GLenum mode, GLint first, GLsizei count)
 void
 glDrawElements (GLenum mode, GLsizei count, GLenum type, const GLvoid *indices)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!gl.Draw.CurrentVertexArray.Enabled
         || !gl.Draw.CurrentVertexArray.Pointer)
     {

@@ -99,6 +99,7 @@ PS2GL_BoundsDrawSprite (PS2GL_Renderer *r, PS2GL_Vertex *a, PS2GL_Vertex *b,
 void
 glBeginBoundsPS2 (void)
 {
+    PS2GL_FLUSH_QUADS ();
     if (bounds.Active)
         return;
 
@@ -123,6 +124,7 @@ glBeginBoundsPS2 (void)
 GLboolean
 glEndBoundsPS2 (GLint *rect)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!bounds.Active)
     {
         gl.CurrentError = GL_INVALID_OPERATION;
@@ -187,6 +189,7 @@ PS2GL_InitChannelLuts (void)
 void
 glChannelLutPS2 (GLenum channel, const GLubyte *table)
 {
+    PS2GL_FLUSH_QUADS ();
     int ch = channel == GL_RED ? 0 : channel == GL_GREEN ? 1
                                  : channel == GL_BLUE  ? 2
                                                        : -1;
@@ -214,6 +217,7 @@ void
 glDrawChannelLutPS2 (GLint sx, GLint sy, GLsizei width, GLsizei height,
                      GLint dx, GLint dy)
 {
+    PS2GL_FLUSH_QUADS ();
     if (width < 0 || height < 0)
     {
         gl.CurrentError = GL_INVALID_VALUE;

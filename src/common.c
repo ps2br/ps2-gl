@@ -93,6 +93,14 @@ PS2GL_SetCapability (GLenum cap, GLboolean value)
 PS2GL_HOT void
 glEnable (GLenum cap)
 {
+    /** raylib switches texturing on and off around every quad: the
+     *  pending quads keep their texture (see glBegin) */
+    if (cap == GL_TEXTURE_2D)
+    {
+        gl.Caps.Texture2D = GL_TRUE;
+        return;
+    }
+    PS2GL_FLUSH_QUADS ();
     PS2GL_SetCapability (cap, GL_TRUE);
 }
 
@@ -100,12 +108,21 @@ glEnable (GLenum cap)
 PS2GL_HOT void
 glDisable (GLenum cap)
 {
+    /** raylib switches texturing on and off around every quad: the
+     *  pending quads keep their texture (see glBegin) */
+    if (cap == GL_TEXTURE_2D)
+    {
+        gl.Caps.Texture2D = GL_FALSE;
+        return;
+    }
+    PS2GL_FLUSH_QUADS ();
     PS2GL_SetCapability (cap, GL_FALSE);
 }
 
 GLboolean
 glIsEnabled (GLenum cap)
 {
+    PS2GL_FLUSH_QUADS ();
     switch (cap)
     {
     case GL_TEXTURE_2D:
@@ -157,18 +174,21 @@ PS2GL_SetClientState (GLenum cap, GLboolean value)
 void
 glEnableClientState (GLenum cap)
 {
+    PS2GL_FLUSH_QUADS ();
     PS2GL_SetClientState (cap, GL_TRUE);
 }
 
 void
 glDisableClientState (GLenum cap)
 {
+    PS2GL_FLUSH_QUADS ();
     PS2GL_SetClientState (cap, GL_FALSE);
 }
 
 void
 glNormalPointer (GLenum type, GLsizei stride, const GLvoid *pointer)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Draw.CurrentNormalArray.Type = type;
     gl.Draw.CurrentNormalArray.Stride = stride;
     gl.Draw.CurrentNormalArray.Pointer = pointer;
@@ -177,6 +197,7 @@ glNormalPointer (GLenum type, GLsizei stride, const GLvoid *pointer)
 const GLubyte *
 glGetString (GLenum name)
 {
+    PS2GL_FLUSH_QUADS ();
     switch (name)
     {
     case GL_VENDOR:
@@ -205,6 +226,7 @@ glGetError (void)
 void
 glHint (GLenum target, GLenum mode)
 {
+    PS2GL_FLUSH_QUADS ();
     if (mode != GL_FASTEST && mode != GL_NICEST && mode != GL_DONT_CARE)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -237,6 +259,7 @@ glHint (GLenum target, GLenum mode)
 void
 glGetFloatv (GLenum pname, GLfloat *params)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!params)
     {
         gl.CurrentError = GL_INVALID_VALUE;
@@ -272,6 +295,7 @@ glGetFloatv (GLenum pname, GLfloat *params)
 void
 glGetIntegerv (GLenum pname, GLint *params)
 {
+    PS2GL_FLUSH_QUADS ();
     if (!params)
     {
         gl.CurrentError = GL_INVALID_VALUE;
@@ -304,6 +328,7 @@ glGetIntegerv (GLenum pname, GLint *params)
 void
 glPolygonMode (GLenum face, GLenum mode)
 {
+    PS2GL_FLUSH_QUADS ();
     if (mode != GL_POINT && mode != GL_LINE && mode != GL_FILL)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -331,6 +356,7 @@ glPolygonMode (GLenum face, GLenum mode)
 void
 glScissor (GLint x, GLint y, GLsizei width, GLsizei height)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Draw.Scissor.X = x;
     gl.Draw.Scissor.Y = y;
     gl.Draw.Scissor.Width = width;
@@ -341,6 +367,7 @@ glScissor (GLint x, GLint y, GLsizei width, GLsizei height)
 void
 glDepthMask (GLboolean flag)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Caps.DepthBufferWriteEnable = flag;
     gl.Draw.StateSerial++;
 }
@@ -348,6 +375,7 @@ glDepthMask (GLboolean flag)
 void
 glShadeModel (GLenum mode)
 {
+    PS2GL_FLUSH_QUADS ();
     if (mode != GL_SMOOTH && mode != GL_FLAT)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -360,6 +388,7 @@ glShadeModel (GLenum mode)
 void
 glDepthFunc (GLenum func)
 {
+    PS2GL_FLUSH_QUADS ();
     switch (func)
     {
     case GL_NEVER:
@@ -381,6 +410,7 @@ glDepthFunc (GLenum func)
 void
 glBlendFunc (GLenum sfactor, GLenum dfactor)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Draw.BlendSrc = sfactor;
     gl.Draw.BlendDst = dfactor;
     gl.Draw.StateSerial++;
@@ -391,6 +421,7 @@ glBlendFunc (GLenum sfactor, GLenum dfactor)
 void
 glBlendEquation (GLenum mode)
 {
+    PS2GL_FLUSH_QUADS ();
     switch (mode)
     {
     case GL_FUNC_ADD:
@@ -411,6 +442,7 @@ glBlendEquation (GLenum mode)
 void
 glCullFace (GLenum mode)
 {
+    PS2GL_FLUSH_QUADS ();
     if (mode != GL_FRONT && mode != GL_BACK && mode != GL_FRONT_AND_BACK)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -423,6 +455,7 @@ glCullFace (GLenum mode)
 void
 glFrontFace (GLenum mode)
 {
+    PS2GL_FLUSH_QUADS ();
     if (mode != GL_CW && mode != GL_CCW)
     {
         gl.CurrentError = GL_INVALID_ENUM;
@@ -435,6 +468,7 @@ glFrontFace (GLenum mode)
 void
 glLineWidth (GLfloat width)
 {
+    PS2GL_FLUSH_QUADS ();
     if (width <= 0.f)
     {
         gl.CurrentError = GL_INVALID_VALUE;
@@ -448,6 +482,7 @@ glLineWidth (GLfloat width)
 void
 glPointSize (GLfloat size)
 {
+    PS2GL_FLUSH_QUADS ();
     if (size <= 0.f)
     {
         gl.CurrentError = GL_INVALID_VALUE;
@@ -460,6 +495,7 @@ glPointSize (GLfloat size)
 void
 glColorMask (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)
 {
+    PS2GL_FLUSH_QUADS ();
     /** TODO: map into the GS FRAME register FBMSK */
     (void)red;
     (void)green;
@@ -470,6 +506,7 @@ glColorMask (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)
 void
 glPixelStorei (GLenum pname, GLint param)
 {
+    PS2GL_FLUSH_QUADS ();
     /** Pixel data is always read tightly packed */
     (void)pname;
     (void)param;
@@ -478,16 +515,19 @@ glPixelStorei (GLenum pname, GLint param)
 void
 glFlush (void)
 {
+    PS2GL_FLUSH_QUADS ();
 }
 
 void
 glFinish (void)
 {
+    PS2GL_FLUSH_QUADS ();
 }
 
 void
 glAlphaFunc (GLenum func, GLclampf ref)
 {
+    PS2GL_FLUSH_QUADS ();
     switch (func)
     {
     case GL_NEVER:

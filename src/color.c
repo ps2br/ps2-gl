@@ -62,6 +62,7 @@ glColor4ub (GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha)
 void
 glColorPointer (GLint size, GLenum type, GLsizei stride, const GLvoid *pointer)
 {
+    PS2GL_FLUSH_QUADS ();
     gl.Draw.CurrentColorArray.Size = size;
     gl.Draw.CurrentColorArray.Type = type;
     gl.Draw.CurrentColorArray.Stride = stride;

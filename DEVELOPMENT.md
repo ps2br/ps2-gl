@@ -59,10 +59,40 @@ possible: `tests/host` runs the GL state machine against a mock renderer on the 
   clip flags, perspective divide).
 - The per-primitive functions are grouped together so they stay in the EE
   instruction cache (8 KB) during a frame.
+- **GL_QUADS batching**: raylib (OpenGL 1.1 path) draws every glyph and sprite
+  in its own glBegin/glEnd. glEnd leaves 2D quads pending
+  (`gl.Draw.PendingQuads`) and the next glBegin(GL_QUADS) with the same texture
+  appends to them; `PS2GL_FlushQuads` draws them in one go. Rule: **every GL
+  entry point starts with `PS2GL_FLUSH_QUADS ()`** except the vertex attributes
+  (glVertex/glColor/glTexCoord/glNormal), glBegin/glEnd, glGetError,
+  glBindTexture and glEnable/glDisable(GL_TEXTURE_2D): raylib switches texturing
+  off and on around every quad, the pending quads keep the texture they were
+  given with. A new GL function must add the flush, or it runs before quads
+  given earlier. glFlush/glFinish and the renderer SwapBuffers (wrapped by
+  PS2GL_Init) draw them; raylib `rlDrawRenderBatchActive()` calls glFlush.
+- The quad path transforms its 4 vertices on the VU0 (clip + window space,
+  VCLIP flags of the 4 read once) and compares floats by their bits as
+  integers (equality, |x| <= limit): an EE float compare is a compare + branch.
+- Float to integer conversions go through `int`: the EE FPU only converts to
+  signed integers, a cast to `u8`/`u32` (or from `u32`) adds a compare and a
+  branch (GSKit_Channel). The last sprite color conversion is cached.
 
 Numbers from the raylib benchmark on PCSX2 (EE time per frame, all at 60 FPS):
-1000 sprites ~7.7 ms, 150 cubes ~6.3 ms, 40 lines of text ~11.7 ms.
-PCSX2 timing is close to, not the same as, a real console.
+
+| Scene | Before batching | Now |
+|---|---|---|
+| 1000 sprites | 7.9 ms | 5.5 ms |
+| 150 cubes | 6.4 ms | 6.1 ms |
+| 40 lines of text (1400 glyphs) | 12.0 ms | 8.5 ms |
+
+A console measured 8.06 / 7.11 / 12.38 ms before batching. PCSX2 timing is
+close to, not the same as, a real console.
+
+Where a glyph's time went before batching (PCSX2 EE cycles, ~2500 per glyph):
+raylib DrawText/DrawTexturePro and the rl/gl calls ~40%, the quad transform
+and sprite checks ~43%, the GS packet ~17%. gsKit itself only reserves queue
+space (inline). Its queue is uncached (UCAB) memory and the EE builds a whole
+frame before the GS starts drawing it: possible next steps, see below.
 
 ### Blending
 - `glBlendEquation` (OpenGL 1.2) added: add, subtract, reverse subtract.
@@ -207,5 +237,10 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
   different formula (e.g. multiply as destination * source alpha with the color
   moved to alpha).
 - VU1 rendering for heavy 3D scenes, decided after the real hardware numbers.
+- gsKit queue in cached memory (written back before the DMA): the EE writes
+  every packet to uncached memory now. The difference between a console and
+  PCSX2 (which doesn't model it) puts its cost at 2-4% of a frame at most.
+- Send the queue to the GS in parts during the frame, so the GS draws while the
+  EE builds the rest (today EE time + GS time add up within the 16.6 ms).
 - Confirm the pixel center fix and the channel shuffle on a real console.
 - `GL_PS2_channel_lut` cost on hardware (one sprite per 4 pixels per channel).

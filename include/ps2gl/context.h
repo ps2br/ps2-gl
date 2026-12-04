@@ -72,6 +72,15 @@ typedef struct ps2gl_context_t
 
 extern PS2GL_Context gl;
 
+/** First statement of the GL calls that use or change the state: the
+ *  pending GL_QUADS are drawn with the state they were given with */
+#define PS2GL_FLUSH_QUADS()                                                    \
+    do                                                                         \
+    {                                                                          \
+        if (gl.Draw.PendingQuads)                                              \
+            PS2GL_FlushQuads ();                                               \
+    } while (0)
+
 /**
  * Initilazes the GL State.
  * Should be initialized with an Renderer.
