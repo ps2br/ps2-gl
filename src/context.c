@@ -81,10 +81,10 @@ PS2GL_Init (PS2GL_Renderer *r)
     gl.Hints.Fog = GL_DONT_CARE;
 
     /** OpenGL defaults */
-    gl.Draw.CurrentColor[0] = 1.f;
-    gl.Draw.CurrentColor[1] = 1.f;
-    gl.Draw.CurrentColor[2] = 1.f;
-    gl.Draw.CurrentColor[3] = 1.f;
+    gl.Draw.Current.Color[0] = 1.f;
+    gl.Draw.Current.Color[1] = 1.f;
+    gl.Draw.Current.Color[2] = 1.f;
+    gl.Draw.Current.Color[3] = 1.f;
 
     gl.Draw.ClearColor[0] = 0.f;
     gl.Draw.ClearColor[1] = 0.f;
@@ -92,9 +92,9 @@ PS2GL_Init (PS2GL_Renderer *r)
     gl.Draw.ClearColor[3] = 0.f;
     gl.Draw.ClearDepth = 1.f;
 
-    gl.Draw.CurrentNormal[0] = 0.f;
-    gl.Draw.CurrentNormal[1] = 0.f;
-    gl.Draw.CurrentNormal[2] = 1.f;
+    gl.Draw.Current.Normal[0] = 0.f;
+    gl.Draw.Current.Normal[1] = 0.f;
+    gl.Draw.Current.Normal[2] = 1.f;
 
     gl.Draw.CurrentDepthFunc = GL_LESS;
     gl.Draw.CurrentShadeModel = GL_SMOOTH;
@@ -118,8 +118,8 @@ PS2GL_Init (PS2GL_Renderer *r)
     gl.Draw.Scissor.Width = 0;
     gl.Draw.Scissor.Height = 0;
 
-    gl.Tex.CurrentTexCoords[0] = 0.f;
-    gl.Tex.CurrentTexCoords[1] = 0.f;
+    gl.Draw.Current.TexCoords[0] = 0.f;
+    gl.Draw.Current.TexCoords[1] = 0.f;
 }
 
 void

@@ -27,9 +27,9 @@
 PS2GL_HOT void
 glNormal3f (GLfloat nx, GLfloat ny, GLfloat nz)
 {
-    gl.Draw.CurrentNormal[0] = nx;
-    gl.Draw.CurrentNormal[1] = ny;
-    gl.Draw.CurrentNormal[2] = nz;
+    gl.Draw.Current.Normal[0] = nx;
+    gl.Draw.Current.Normal[1] = ny;
+    gl.Draw.Current.Normal[2] = nz;
 }
 
 /** Stores an OpenGL capability, unknown ones set GL_INVALID_ENUM */
@@ -284,7 +284,7 @@ glGetFloatv (GLenum pname, GLfloat *params)
         memcpy (params, gl.Draw.ClearColor, sizeof (gl.Draw.ClearColor));
         break;
     case GL_CURRENT_COLOR:
-        memcpy (params, gl.Draw.CurrentColor, sizeof (gl.Draw.CurrentColor));
+        memcpy (params, gl.Draw.Current.Color, sizeof (gl.Draw.Current.Color));
         break;
     default:
         gl.CurrentError = GL_INVALID_ENUM;

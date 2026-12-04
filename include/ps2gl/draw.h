@@ -52,10 +52,11 @@ typedef struct ps2_draw_context_t
     GLboolean PendingTexture2D;
     GLuint PendingBoundTexture;
 
-    PS2GL_Color CurrentColor;
+    /** current color, normal and texture coordinates (Coords unused),
+     *  copied into every new vertex as whole quadwords */
+    PS2GL_Vertex Current __attribute__ ((aligned (16)));
     PS2GL_Color ClearColor;
     GLclampf ClearDepth;
-    PS2GL_3DCoords CurrentNormal;
 
     GLenum CurrentMode;
     GLenum CurrentShadeModel;

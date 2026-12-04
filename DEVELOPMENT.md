@@ -120,7 +120,7 @@ Numbers from the raylib benchmark on PCSX2 (EE time per frame, all at 60 FPS):
 | Scene | Before batching | Now |
 |---|---|---|
 | 1000 sprites | 7.9 ms | 5.5 ms |
-| 150 cubes | 6.4 ms | 6.1 ms (4.4 ms with the VU1 path) |
+| 150 cubes | 6.4 ms | 6.1 ms (2.7 ms with the VU1 path) |
 | 40 lines of text (1400 glyphs) | 12.0 ms | 8.5 ms |
 
 On a console: 8.06 -> 5.55 ms (sprites), 7.11 -> 6.48 ms (cubes), 12.38 ->
@@ -256,6 +256,28 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 - **ZBUF**: gsKit applies `ZBuffering` only at init; changing it later needs the
   ZBUF register written directly.
 
+## EE side of the 3D path
+
+With the VU1 path the EE cost of a raylib DrawCube was (PCSX2 cycles per cube,
+36 vertices): glVertex calls ~2600, bounds check ~1400, queue batch ~1600,
+state/MVP ~1100, raylib ~1800. What was done about it (150 cubes: 4.4 -> 2.7 ms):
+
+- **Vertex template**: `gl.Draw.Current` is a whole aligned `PS2GL_Vertex`
+  (color, normal, texture coordinates). `PS2GL_PushVertex` copies its qwords 1
+  and 2 and writes x/y/z and the first normal component; a full buffer goes to
+  the out of line `PS2GL_PushVertexFull`, so glVertex3f is a leaf function.
+- **Matrices** are 16-byte aligned. `PS2GL_MatrixMultiply` runs on the VU0
+  (macro mode, vf15-vf23; C fallback off the EE). glMultMatrixf multiplies into
+  an aligned temporary. glTranslatef only updates column 3, glScalef scales
+  columns 0-2.
+- **Bounds check**: the 8 corners of a chunk's box are transformed on the VU0
+  (6 products and 12 sums, from the min/max of each axis), then classified in C.
+- **Batch copy**: the VU1 header is built once per state in a cached local and
+  copied with lq/sq (vertices too, 3 qwords at a time). Plain u128 C copies
+  compile to ld/sd pairs.
+- The VU0 macro code uses vf15-vf31; the quad path reloads vf1-vf12 when it
+  flushes.
+
 ## Testing
 
 - Host tests: `PS2SDK=... sh tests/host/run.sh` builds every `src/*.c` except
@@ -275,9 +297,7 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 - `BLEND_MULTIPLIED` and `BLEND_ALPHA_PREMULTIPLY`: would need two passes or a
   different formula (e.g. multiply as destination * source alpha with the color
   moved to alpha).
-- VU1 path on a console. Where the EE time of a raylib DrawCube still goes
-  (PCSX2 cycles per cube, 36 vertices): glVertex calls ~2600, bounds check
-  ~1400, queue batch (header + copy) ~1600, state/MVP ~1100, raylib ~1800.
+- VU1 path on a console.
 - VU1: clipping on the VU1 (today chunks crossing the near plane or the guard
   band go to the EE), lighting, GL_TRIANGLE_STRIP/FAN.
 - gsKit queue in cached memory or the scratchpad: the EE writes every packet to

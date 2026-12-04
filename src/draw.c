@@ -179,7 +179,7 @@ static struct
     GLboolean Valid;
     GLboolean Affine;
     unsigned Serial;
-    mat4x4 MVP;
+    mat4x4 MVP __attribute__ ((aligned (16)));
 } mvpCache;
 
 static void PS2GL_UpdateMVPSlow (void);
@@ -198,7 +198,8 @@ PS2GL_UpdateMVPSlow (void)
 {
 
     mvpCache.Serial = gl.Matrix.Serial;
-    mat4x4_mul (mvpCache.MVP, gl.Matrix.Projection, gl.Matrix.ModelView);
+    PS2GL_MatrixMultiply (mvpCache.MVP, gl.Matrix.Projection,
+                          gl.Matrix.ModelView);
 
     /** linmath matrices are column major: m[column][row] */
     mvpCache.Affine = mvpCache.MVP[0][3] == 0.f && mvpCache.MVP[1][3] == 0.f
@@ -1081,8 +1082,8 @@ PS2GL_CullFactor (void)
 static int
 PS2GL_BoundsClass (const PS2GL_Vertex *v, int n)
 {
-    float lo[4] __attribute__ ((aligned (16)));
-    float hi[4] __attribute__ ((aligned (16)));
+    /** the 8 corners of the box in clip space */
+    float corner[8][4] __attribute__ ((aligned (16)));
 
 #if defined(_EE)
     /** VU0 macro mode: one load, one min and one max per vertex */
@@ -1096,12 +1097,45 @@ PS2GL_BoundsClass (const PS2GL_Vertex *v, int n)
                           "vmax.xyz $vf21, $vf21, $vf22\n"
                           :
                           : "r"(&v[i]));
-    __asm__ volatile ("sqc2    $vf20, 0(%0)\n"
-                      "sqc2    $vf21, 0(%1)\n"
+    /** corner = MVP column 0 * x + column 1 * y + (column 2 * z + column 3)
+     *  with x, y, z the min (vf20) or max (vf21): 6 products, 12 sums */
+    __asm__ volatile ("lqc2    $vf15, 0x00(%1)\n"
+                      "lqc2    $vf16, 0x10(%1)\n"
+                      "lqc2    $vf17, 0x20(%1)\n"
+                      "lqc2    $vf18, 0x30(%1)\n"
+                      "vmulx.xyzw   $vf22, $vf15, $vf20x\n"
+                      "vmulx.xyzw   $vf23, $vf15, $vf21x\n"
+                      "vmuly.xyzw   $vf24, $vf16, $vf20y\n"
+                      "vmuly.xyzw   $vf25, $vf16, $vf21y\n"
+                      "vmulaw.xyzw  $ACC, $vf18, $vf0w\n"
+                      "vmaddz.xyzw  $vf26, $vf17, $vf20z\n"
+                      "vmulaw.xyzw  $ACC, $vf18, $vf0w\n"
+                      "vmaddz.xyzw  $vf27, $vf17, $vf21z\n"
+                      "vadd.xyzw    $vf28, $vf22, $vf24\n"
+                      "vadd.xyzw    $vf29, $vf23, $vf24\n"
+                      "vadd.xyzw    $vf30, $vf22, $vf25\n"
+                      "vadd.xyzw    $vf31, $vf23, $vf25\n"
+                      "vadd.xyzw    $vf19, $vf28, $vf26\n"
+                      "sqc2    $vf19, 0x00(%0)\n"
+                      "vadd.xyzw    $vf19, $vf29, $vf26\n"
+                      "sqc2    $vf19, 0x10(%0)\n"
+                      "vadd.xyzw    $vf19, $vf30, $vf26\n"
+                      "sqc2    $vf19, 0x20(%0)\n"
+                      "vadd.xyzw    $vf19, $vf31, $vf26\n"
+                      "sqc2    $vf19, 0x30(%0)\n"
+                      "vadd.xyzw    $vf19, $vf28, $vf27\n"
+                      "sqc2    $vf19, 0x40(%0)\n"
+                      "vadd.xyzw    $vf19, $vf29, $vf27\n"
+                      "sqc2    $vf19, 0x50(%0)\n"
+                      "vadd.xyzw    $vf19, $vf30, $vf27\n"
+                      "sqc2    $vf19, 0x60(%0)\n"
+                      "vadd.xyzw    $vf19, $vf31, $vf27\n"
+                      "sqc2    $vf19, 0x70(%0)\n"
                       :
-                      : "r"(lo), "r"(hi)
+                      : "r"(corner), "r"(mvpCache.MVP)
                       : "memory");
 #else
+    float lo[3], hi[3];
     for (int k = 0; k < 3; k++)
         lo[k] = hi[k] = v[0].Coords[k];
     for (int i = 1; i < n; i++)
@@ -1111,20 +1145,23 @@ PS2GL_BoundsClass (const PS2GL_Vertex *v, int n)
             lo[k] = c < lo[k] ? c : lo[k];
             hi[k] = c > hi[k] ? c : hi[k];
         }
-#endif
 
     const float (*m)[4] = (const float (*)[4])mvpCache.MVP;
-    unsigned all = 63, any = 0;
     for (int c = 0; c < 8; c++)
     {
         float x = (c & 1) ? hi[0] : lo[0];
         float y = (c & 2) ? hi[1] : lo[1];
         float z = (c & 4) ? hi[2] : lo[2];
-        unsigned code = PS2GL_OutCode (
-            m[0][0] * x + m[1][0] * y + m[2][0] * z + m[3][0],
-            m[0][1] * x + m[1][1] * y + m[2][1] * z + m[3][1],
-            m[0][2] * x + m[1][2] * y + m[2][2] * z + m[3][2],
-            m[0][3] * x + m[1][3] * y + m[2][3] * z + m[3][3]);
+        for (int r = 0; r < 4; r++)
+            corner[c][r] = m[0][r] * x + m[1][r] * y + m[2][r] * z + m[3][r];
+    }
+#endif
+
+    unsigned all = 63, any = 0;
+    for (int c = 0; c < 8; c++)
+    {
+        unsigned code = PS2GL_OutCode (corner[c][0], corner[c][1],
+                                       corner[c][2], corner[c][3]);
         all &= code;
         any |= code;
     }

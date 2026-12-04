@@ -24,19 +24,19 @@
 void
 glColor3f (GLfloat red, GLfloat green, GLfloat blue)
 {
-    gl.Draw.CurrentColor[0] = red;
-    gl.Draw.CurrentColor[1] = green;
-    gl.Draw.CurrentColor[2] = blue;
-    gl.Draw.CurrentColor[3] = 1.f;
+    gl.Draw.Current.Color[0] = red;
+    gl.Draw.Current.Color[1] = green;
+    gl.Draw.Current.Color[2] = blue;
+    gl.Draw.Current.Color[3] = 1.f;
 }
 
 void
 glColor4f (GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha)
 {
-    gl.Draw.CurrentColor[0] = red;
-    gl.Draw.CurrentColor[1] = green;
-    gl.Draw.CurrentColor[2] = blue;
-    gl.Draw.CurrentColor[3] = alpha;
+    gl.Draw.Current.Color[0] = red;
+    gl.Draw.Current.Color[1] = green;
+    gl.Draw.Current.Color[2] = blue;
+    gl.Draw.Current.Color[3] = alpha;
 }
 
 PS2GL_HOT void
@@ -53,10 +53,10 @@ glColor4ub (GLubyte red, GLubyte green, GLubyte blue, GLubyte alpha)
         ready = GL_TRUE;
     }
 
-    gl.Draw.CurrentColor[0] = table[red];
-    gl.Draw.CurrentColor[1] = table[green];
-    gl.Draw.CurrentColor[2] = table[blue];
-    gl.Draw.CurrentColor[3] = table[alpha];
+    gl.Draw.Current.Color[0] = table[red];
+    gl.Draw.Current.Color[1] = table[green];
+    gl.Draw.Current.Color[2] = table[blue];
+    gl.Draw.Current.Color[3] = table[alpha];
 }
 
 void

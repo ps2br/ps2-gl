@@ -46,7 +46,7 @@ int main(){ int fails=0;
  glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,640,448,0,-1,1);
  glMatrixMode(GL_MODELVIEW); glLoadIdentity();
  glClearColor(1,0,0,1);
- CHECK(gl.Draw.CurrentColor[0]==1.f && gl.Draw.CurrentColor[1]==1.f); /* clear color no longer leaks */
+ CHECK(gl.Draw.Current.Color[0]==1.f && gl.Draw.Current.Color[1]==1.f); /* clear color no longer leaks */
  CHECK(!strcmp((const char*)glGetString(GL_VERSION),"1.1"));
  CHECK(strstr((const char*)glGetString(GL_EXTENSIONS),"GL_EXT_framebuffer_object")!=NULL);
  /* raylib-like DrawRectangle(10,20,100,50) as CCW quad */

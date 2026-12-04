@@ -18,24 +18,17 @@
  */
 
 #include <GL/gl.h>
+#include <stddef.h>
 
 #include "ps2gl/context.h"
 
-static inline void
-PS2GL_SetVertexState (PS2GL_Vertex *v)
-{
-    v->Color[0] = gl.Draw.CurrentColor[0];
-    v->Color[1] = gl.Draw.CurrentColor[1];
-    v->Color[2] = gl.Draw.CurrentColor[2];
-    v->Color[3] = gl.Draw.CurrentColor[3];
+/** 128 bit copies (lq/sq on the EE) */
+typedef unsigned int PS2GL_QWord __attribute__ ((mode (TI)));
 
-    v->Normal[0] = gl.Draw.CurrentNormal[0];
-    v->Normal[1] = gl.Draw.CurrentNormal[1];
-    v->Normal[2] = gl.Draw.CurrentNormal[2];
-
-    v->TexCoords[0] = gl.Tex.CurrentTexCoords[0];
-    v->TexCoords[1] = gl.Tex.CurrentTexCoords[1];
-}
+_Static_assert (sizeof (PS2GL_Vertex) == 48, "3 quadwords per vertex");
+_Static_assert (offsetof (PS2GL_Vertex, Normal) == 12
+                    && offsetof (PS2GL_Vertex, Color) == 32,
+                "(x y z nx) (ny nz s t) (r g b a)");
 
 /** Makes room for a new vertex, flushing independent primitives
  *  (lines, triangles, quads) when the buffer is full.
@@ -56,18 +49,41 @@ PS2GL_NextVertex (void)
     return &gl.Draw.Vertices[gl.Draw.VertexCount++];
 }
 
+static void PS2GL_PushVertexFull (GLfloat x, GLfloat y, GLfloat z);
+
+/** The position + the current normal, texture coordinates and color: the
+ *  last 2 quadwords are copied from gl.Draw.Current as they are. A full
+ *  buffer is handled out of line (tail call: no stack frame here) */
 static inline void
 PS2GL_PushVertex (GLfloat x, GLfloat y, GLfloat z)
+{
+    if (__builtin_expect (gl.Draw.VertexCount >= PS2GL_DRAW_MAX_VERTICES, 0))
+    {
+        PS2GL_PushVertexFull (x, y, z);
+        return;
+    }
+    PS2GL_Vertex *v = &gl.Draw.Vertices[gl.Draw.VertexCount++];
+
+    const PS2GL_QWord *cur = (const PS2GL_QWord *)&gl.Draw.Current;
+    PS2GL_QWord *dst = (PS2GL_QWord *)v;
+    dst[1] = cur[1];
+    dst[2] = cur[2];
+    v->Coords[0] = x;
+    v->Coords[1] = y;
+    v->Coords[2] = z;
+    v->Normal[0] = gl.Draw.Current.Normal[0];
+}
+
+static void __attribute__ ((noinline))
+PS2GL_PushVertexFull (GLfloat x, GLfloat y, GLfloat z)
 {
     PS2GL_Vertex *v = PS2GL_NextVertex ();
     if (!v)
         return;
-
+    *v = gl.Draw.Current;
     v->Coords[0] = x;
     v->Coords[1] = y;
     v->Coords[2] = z;
-
-    PS2GL_SetVertexState (v);
 }
 
 void

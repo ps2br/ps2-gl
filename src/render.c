@@ -1692,6 +1692,30 @@ extern u32 PS2GL_VU1Draw_CodeStart[], PS2GL_VU1Draw_CodeEnd[];
 #define VIF_MSCAL(addr) (0x14000000u | (addr))
 #define VIF_MPG(num, addr) (0x4A000000u | ((num) & 0xFF) << 16 | (addr))
 
+/** n quadwords with lq/sq (the 128 bit C copies become ld/sd pairs) */
+static inline void
+GSKit_CopyQwords (void *dst, const void *src, int n)
+{
+    u8 *d = dst;
+    const u8 *s = src;
+    for (; n >= 3; n -= 3, d += 48, s += 48)
+        __asm__ volatile ("lq      $8, 0(%1)\n"
+                          "lq      $9, 16(%1)\n"
+                          "lq      $10, 32(%1)\n"
+                          "sq      $8, 0(%0)\n"
+                          "sq      $9, 16(%0)\n"
+                          "sq      $10, 32(%0)\n"
+                          :
+                          : "r"(d), "r"(s)
+                          : "$8", "$9", "$10", "memory");
+    for (; n > 0; n--, d += 16, s += 16)
+        __asm__ volatile ("lq      $8, 0(%1)\n"
+                          "sq      $8, 0(%0)\n"
+                          :
+                          : "r"(d), "r"(s)
+                          : "$8", "memory");
+}
+
 static GLboolean
 GSKit_DrawTransformed (PS2GL_Renderer *self, GLenum mode, const PS2GL_Vertex *v,
                        int count, const PS2GL_TransformParams *params)
@@ -1728,7 +1752,8 @@ GSKit_DrawTransformed (PS2GL_Renderer *self, GLenum mode, const PS2GL_Vertex *v,
     d[1] = VIF_STCYCL (1, 1)
            | (u64)VIF_UNPACK_V4_32 (dataq, buffer * VU1_BUFFER_QWORDS) << 32;
 
-    float *h = (float *)(d + 2);
+    /** built in cached memory, the queue is uncached: copied as qwords */
+    float h[VU1_HEADER_QWORDS * 4] __attribute__ ((aligned (16)));
     const float *mvp = params->MVP;
     for (int i = 0; i < 16; i++)
         h[i] = mvp[i];
@@ -1776,12 +1801,12 @@ GSKit_DrawTransformed (PS2GL_Renderer *self, GLenum mode, const PS2GL_Vertex *v,
     n[0] = prims;
     n[1] = n[2] = n[3] = 0;
 
-    const u128 *src = (const u128 *)v;
-    u128 *dst = (u128 *)(h + 44);
-    for (int i = 0; i < 3 * count; i++)
-        dst[i] = src[i];
+    u8 *dst = (u8 *)(d + 2);
+    GSKit_CopyQwords (dst, h, VU1_HEADER_QWORDS);
+    dst += VU1_HEADER_QWORDS * 16;
+    GSKit_CopyQwords (dst, v, 3 * count);
 
-    u32 *call = (u32 *)(dst + 3 * count);
+    u32 *call = (u32 *)(dst + 3 * count * 16);
     call[0] = VIF_MSCAL ((quads ? 4 : 0) + 2 * buffer);
     call[1] = call[2] = call[3] = 0;
     return GL_TRUE;

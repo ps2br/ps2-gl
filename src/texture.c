@@ -63,8 +63,8 @@ glGenTextures (GLsizei n, GLuint *textures)
 PS2GL_HOT void
 glTexCoord2f (GLfloat u, GLfloat v)
 {
-    gl.Tex.CurrentTexCoords[0] = u;
-    gl.Tex.CurrentTexCoords[1] = v;
+    gl.Draw.Current.TexCoords[0] = u;
+    gl.Draw.Current.TexCoords[1] = v;
 }
 
 void

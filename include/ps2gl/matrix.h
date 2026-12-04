@@ -27,11 +27,12 @@
 
 typedef struct ps2gl_matrix_context
 {
-    mat4x4 ModelView;
-    mat4x4 Projection;
+    /** 16 byte aligned: the VU0 reads the columns as quadwords */
+    mat4x4 ModelView __attribute__ ((aligned (16)));
+    mat4x4 Projection __attribute__ ((aligned (16)));
 
-    mat4x4 ModelViewStack[PS2GL_MATRIX_STACK_MAX];
-    mat4x4 ProjectionStack[PS2GL_MATRIX_STACK_MAX];
+    mat4x4 ModelViewStack[PS2GL_MATRIX_STACK_MAX] __attribute__ ((aligned (16)));
+    mat4x4 ProjectionStack[PS2GL_MATRIX_STACK_MAX] __attribute__ ((aligned (16)));
 
     int ModelViewTop;
     int ProjectionTop;
@@ -44,7 +45,9 @@ typedef struct ps2gl_matrix_context
 
 mat4x4 *PS2GL_CurrentMatrix (void);
 void PS2GL_MatrixIdentity (mat4x4);
-void PS2GL_MatrixMultiply (mat4x4, const mat4x4, const mat4x4);
+/** out = a * b, the 3 may be the same matrix. On the PS2 the 3 must be 16 byte
+ *  aligned (VU0) */
+void PS2GL_MatrixMultiply (mat4x4 out, const mat4x4 a, const mat4x4 b);
 void PS2GL_TransformVertex (float, float, float, float *, float *, float *);
 
 #endif
