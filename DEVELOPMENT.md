@@ -130,6 +130,11 @@ real console. The gs_fill scene (1000 sprites between 48 blended full screen
 layers) takes 10.0 ms on a console against 5.7 ms on PCSX2: its layers are
 ~13.8 M blended pixels per frame, several ms of GS time that the EE waits for
 when the queue fills (PCSX2 doesn't model the GS speed).
+- **Flip only a finished frame**: gsKit_sync_flip shows the buffer just sent at
+  the next vsync, even when the GS is still drawing it. SwapBuffers waits for
+  the queue DMA and for CSR.FINISH (the FINISH register write that ends every
+  gsKit queue) before the flip. Without it, a frame longer than a vsync flashed
+  the clear color on a console (gs_fill before the chunked sending, at 46 FPS).
 
 Where a glyph's time went before batching (PCSX2 EE cycles, ~2500 per glyph):
 raylib DrawText/DrawTexturePro and the rl/gl calls ~40%, the quad transform

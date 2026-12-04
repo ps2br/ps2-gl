@@ -131,6 +131,8 @@ GSKit_ClearColor (PS2GL_Renderer *self, PS2GL_Color color)
     GSKit_UpdateZBuffer (self);
 }
 
+static void GSKit_WaitQueueDMA (PS2GL_RendererPlatform *p);
+
 static void
 GSKit_SwapBuffers (PS2GL_Renderer *self)
 {
@@ -143,6 +145,12 @@ GSKit_SwapBuffers (PS2GL_Renderer *self)
     /** Execute the queued drawing first, then wait for vsync and flip */
     gsKit_queue_exec (self->Platform->Gs);
     GSKit_FreePendingTextures (self);
+    /** the flip shows the buffer at the vsync: it must be fully drawn.
+     *  The queue ends with a FINISH (gsKit_set_finish), CSR.FINISH is set
+     *  once the GS has drawn everything before it. Without this wait a frame
+     *  longer than a vsync shows partly drawn (flashes of the clear color) */
+    GSKit_WaitQueueDMA (self->Platform);
+    gsKit_finish ();
     gsKit_sync_flip (self->Platform->Gs);
     /** lets the texture manager reuse VRAM of textures not drawn anymore */
     gsKit_TexManager_nextFrame (self->Platform->Gs);
