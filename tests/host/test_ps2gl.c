@@ -36,6 +36,8 @@ static int nlut, lsx, ldx, lw; static u32 lred[256];
 static GLboolean DCL(PS2GL_Renderer*r,PS2GL_ImplTexture*t,const u32*const l[3],int sx,int sy,int w,int h,int dx,int dy){nlut++;lsx=sx;ldx=dx;lw=w;memcpy(lred,l[0],sizeof lred);return GL_TRUE;}
 static int rpy; static GLboolean RP(PS2GL_Renderer*r,int x,int y,int w,int h,GLubyte*o){rpy=y;for(int j=0;j<h;j++)for(int i=0;i<w*4;i++)o[j*w*4+i]=(GLubyte)(j*16+i);return GL_TRUE;}
 static GLboolean RTP(PS2GL_Renderer*r,PS2GL_ImplTexture*t,GLubyte*o){for(int i=0;i<t->w*t->h*4;i++)o[i]=(GLubyte)(i+7);return GL_TRUE;}
+static int ndt, ndtv, dtmax; static GLenum dtmode; static float dtcull; static GLboolean dtret=GL_TRUE; static PS2GL_TransformParams dtparams;
+static GLboolean DTr(PS2GL_Renderer*r,GLenum m,const PS2GL_Vertex*v,int n,const PS2GL_TransformParams*p){ndt++;ndtv+=n;if(n>dtmax)dtmax=n;dtmode=m;dtcull=p->Cull;dtparams=*p;return dtret;}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
  PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;r.SetImplTexturePalette=SP;
@@ -379,6 +381,47 @@ int main(){ int fails=0;
    GLubyte *big=malloc(640*448*4); glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,big); CHECK(glGetError()==GL_INVALID_OPERATION); /* no hook */
    r.ReadTexturePixels=RTP; glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,big); CHECK(glGetError()==GL_NO_ERROR && big[0]==7 && big[5]==12);
    free(big); r.ReadTexturePixels=NULL; r.MakeScreenTexture=NULL; glDeleteTextures(1,&gt); }
+ /* DrawTransformed (VU1): chunks inside the guard band go to the renderer,
+    the ones crossing a plane through the EE path, the ones outside nowhere */
+ { r.DrawTransformed=DTr; glDisable(GL_CULL_FACE); glDisable(GL_TEXTURE_2D);
+   glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glFrustum(-1,1,-0.7,0.7,1,100);
+   glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+   ndt=0; ndtv=0; ntri=0;
+   glBegin(GL_TRIANGLES); for(int i=0;i<66;i++) glVertex3f((i%3)*0.1f,(i%2)*0.1f,-5); glEnd(); glFlush();
+   CHECK(ndt==2 && ndtv==66 && dtmax==63 && dtmode==GL_TRIANGLES && ntri==0 && dtcull==0.f);
+   CHECK(dtparams.ScaleX==320.f && dtparams.OffsetX==320.f && dtparams.ScaleY==-224.f && dtparams.Texture==NULL);
+   ndt=0; ndtv=0; dtmax=0;
+   glBegin(GL_QUADS); for(int i=0;i<70;i++) glVertex3f((i%4)*0.1f,(i%2)*0.1f,-5); glEnd(); glFlush();
+   CHECK(ndt==2 && ndtv==68 && dtmax==64 && dtmode==GL_QUADS && ntri==0); /* the incomplete quad is dropped */
+   glEnable(GL_CULL_FACE); glCullFace(GL_BACK); glFrontFace(GL_CCW);
+   glBegin(GL_TRIANGLES); glVertex3f(0,0,-5); glVertex3f(1,0,-5); glVertex3f(0,1,-5); glEnd();
+   CHECK(dtcull==-1.f); /* front faces (CCW) have a negative window area */
+   glCullFace(GL_FRONT); glBegin(GL_TRIANGLES); glVertex3f(0,0,-5); glVertex3f(1,0,-5); glVertex3f(0,1,-5); glEnd();
+   CHECK(dtcull==1.f);
+   glCullFace(GL_BACK); glFrontFace(GL_CW); glBegin(GL_TRIANGLES); glVertex3f(0,0,-5); glVertex3f(1,0,-5); glVertex3f(0,1,-5); glEnd();
+   CHECK(dtcull==1.f);
+   glFrontFace(GL_CCW); glDisable(GL_CULL_FACE);
+   /* crosses the near plane: clipped on the EE */
+   ndt=0; ntri=0;
+   glBegin(GL_TRIANGLES); glVertex3f(0,0,-5); glVertex3f(1,0,5); glVertex3f(0,1,-5); glEnd();
+   CHECK(ndt==0 && ntri>=1);
+   /* behind the camera: nothing */
+   ntri=0; glBegin(GL_TRIANGLES); glVertex3f(0,0,5); glVertex3f(1,0,5); glVertex3f(0,1,5); glEnd();
+   CHECK(ndt==0 && ntri==0);
+   /* far outside the guard band on one side: nothing */
+   glBegin(GL_TRIANGLES); glVertex3f(100,0,-5); glVertex3f(101,0,-5); glVertex3f(100,1,-5); glEnd();
+   CHECK(ndt==0 && ntri==0);
+   /* lighting is done on the EE */
+   glEnable(GL_LIGHTING); glBegin(GL_TRIANGLES); glVertex3f(0,0,-5); glVertex3f(1,0,-5); glVertex3f(0,1,-5); glEnd();
+   CHECK(ndt==0 && ntri==1); glDisable(GL_LIGHTING);
+   /* the renderer refuses: EE path */
+   ntri=0; dtret=GL_FALSE; glBegin(GL_TRIANGLES); glVertex3f(0,0,-5); glVertex3f(1,0,-5); glVertex3f(0,1,-5); glEnd();
+   CHECK(ndt==1 && ntri==1); dtret=GL_TRUE;
+   /* 2D quads keep the sprite path */
+   glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW); glPopMatrix();
+   ndt=0; nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush();
+   CHECK(ndt==0 && nsprite==1);
+   r.DrawTransformed=NULL; }
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);
  printf(fails?"%d failures\n":"ALL OK\n",fails); return fails;

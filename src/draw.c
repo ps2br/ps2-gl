@@ -979,6 +979,195 @@ PS2GL_ApplyRenderStateSlow (void)
     appliedStateValid = GL_TRUE;
 }
 
+/** Draws the first n vertices of xverts (transformed) as primitives of mode */
+static void
+PS2GL_DrawXVertices (GLenum mode, int n)
+{
+    switch (mode)
+    {
+    case GL_TRIANGLES:
+        for (int i = 0; i + 2 < n; i += 3)
+            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1], &xverts[i + 2]);
+        break;
+    case GL_TRIANGLE_STRIP:
+        for (int i = 0; i + 2 < n; i++)
+        {
+            /** keep the winding consistent */
+            if (i & 1)
+                PS2GL_DrawTriangle (&xverts[i + 1], &xverts[i],
+                                    &xverts[i + 2]);
+            else
+                PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1],
+                                    &xverts[i + 2]);
+        }
+        break;
+    case GL_TRIANGLE_FAN:
+    case GL_POLYGON:
+        for (int i = 1; i + 1 < n; i++)
+            PS2GL_DrawTriangle (&xverts[0], &xverts[i], &xverts[i + 1]);
+        break;
+    case GL_QUADS:
+        for (int i = 0; i + 3 < n; i += 4)
+        {
+            if (PS2GL_TryDrawSprite (&xverts[i]))
+                continue;
+            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1], &xverts[i + 2]);
+            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 2], &xverts[i + 3]);
+        }
+        break;
+    case GL_QUAD_STRIP:
+        for (int i = 0; i + 3 < n; i += 2)
+        {
+            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1], &xverts[i + 3]);
+            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 3], &xverts[i + 2]);
+        }
+        break;
+    case GL_LINES:
+        for (int i = 0; i + 1 < n; i += 2)
+            PS2GL_DrawLine (&xverts[i], &xverts[i + 1]);
+        break;
+    case GL_LINE_STRIP:
+/** the ps2sdk-ports GL/gl.h defines GL_LINE_LOOP as GL_LINE_STRIP */
+#if GL_LINE_LOOP != GL_LINE_STRIP
+    case GL_LINE_LOOP:
+#endif
+        for (int i = 0; i + 1 < n; i++)
+            PS2GL_DrawLine (&xverts[i], &xverts[i + 1]);
+        if (GL_LINE_LOOP != GL_LINE_STRIP
+            && mode == GL_LINE_LOOP && n > 2)
+            PS2GL_DrawLine (&xverts[n - 1], &xverts[0]);
+        break;
+    default:
+        /** TODO: GL_POINTS */
+        break;
+    }
+}
+
+
+/**
+ * Renderer side transform (DrawTransformed, the VU1): glEnd only checks,
+ * for chunks of at most PS2GL_TRANSFORMED_MAX_VERTICES vertices, that the
+ * bounding box of the chunk is inside the guard band (nothing to clip). A
+ * chunk outside of one plane is skipped, a chunk that crosses a plane goes
+ * through the EE path, which clips.
+ */
+static GLboolean
+PS2GL_CanDrawTransformed (void)
+{
+    return gl.Renderer->DrawTransformed && !gl.Caps.Lighting
+           && gl.Draw.Polygon.FrontMode == GL_FILL
+           && gl.Draw.Polygon.BackMode == GL_FILL
+           && !(gl.Caps.CullFace && gl.Draw.CullFaceMode == GL_FRONT_AND_BACK);
+}
+
+/** Factor of PS2GL_TransformParams.Cull, see PS2GL_FaceModeFromArea */
+static float
+PS2GL_CullFactor (void)
+{
+    if (!gl.Caps.CullFace)
+        return 0.f;
+    /** a front face has a negative window area */
+    GLboolean frontNegative
+        = !gl.Fb.DrawingToTexture != (gl.Draw.FrontFace == GL_CW);
+    GLboolean back = gl.Draw.CullFaceMode == GL_BACK;
+    return (frontNegative == back) ? -1.f : 1.f;
+}
+
+#define PS2GL_BOUNDS_INSIDE 0
+#define PS2GL_BOUNDS_OUTSIDE 1
+#define PS2GL_BOUNDS_CROSSES 2
+
+/** Where the bounding box of n vertices is, in clip space */
+static int
+PS2GL_BoundsClass (const PS2GL_Vertex *v, int n)
+{
+    float lo[4] __attribute__ ((aligned (16)));
+    float hi[4] __attribute__ ((aligned (16)));
+
+#if defined(_EE)
+    /** VU0 macro mode: one load, one min and one max per vertex */
+    __asm__ volatile ("lqc2    $vf20, 0(%0)\n"
+                      "vmove.xyz $vf21, $vf20\n"
+                      :
+                      : "r"(v));
+    for (int i = 1; i < n; i++)
+        __asm__ volatile ("lqc2    $vf22, 0(%0)\n"
+                          "vmini.xyz $vf20, $vf20, $vf22\n"
+                          "vmax.xyz $vf21, $vf21, $vf22\n"
+                          :
+                          : "r"(&v[i]));
+    __asm__ volatile ("sqc2    $vf20, 0(%0)\n"
+                      "sqc2    $vf21, 0(%1)\n"
+                      :
+                      : "r"(lo), "r"(hi)
+                      : "memory");
+#else
+    for (int k = 0; k < 3; k++)
+        lo[k] = hi[k] = v[0].Coords[k];
+    for (int i = 1; i < n; i++)
+        for (int k = 0; k < 3; k++)
+        {
+            float c = v[i].Coords[k];
+            lo[k] = c < lo[k] ? c : lo[k];
+            hi[k] = c > hi[k] ? c : hi[k];
+        }
+#endif
+
+    const float (*m)[4] = (const float (*)[4])mvpCache.MVP;
+    unsigned all = 63, any = 0;
+    for (int c = 0; c < 8; c++)
+    {
+        float x = (c & 1) ? hi[0] : lo[0];
+        float y = (c & 2) ? hi[1] : lo[1];
+        float z = (c & 4) ? hi[2] : lo[2];
+        unsigned code = PS2GL_OutCode (
+            m[0][0] * x + m[1][0] * y + m[2][0] * z + m[3][0],
+            m[0][1] * x + m[1][1] * y + m[2][1] * z + m[3][1],
+            m[0][2] * x + m[1][2] * y + m[2][2] * z + m[3][2],
+            m[0][3] * x + m[1][3] * y + m[2][3] * z + m[3][3]);
+        all &= code;
+        any |= code;
+    }
+    if (!any)
+        return PS2GL_BOUNDS_INSIDE;
+    return all ? PS2GL_BOUNDS_OUTSIDE : PS2GL_BOUNDS_CROSSES;
+}
+
+static void
+PS2GL_DrawTransformedChunks (GLenum mode, int n)
+{
+    int per = mode == GL_QUADS ? 4 : 3;
+    int chunk = PS2GL_TRANSFORMED_MAX_VERTICES / per * per;
+    n -= n % per;
+
+    PS2GL_TransformParams params;
+    params.MVP = (const float *)mvpCache.MVP;
+    params.ScaleX = wmap.ScaleX;
+    params.ScaleY = wmap.ScaleY;
+    params.OffsetX = wmap.OffsetX;
+    params.OffsetY = wmap.OffsetY;
+    params.Cull = PS2GL_CullFactor ();
+    params.ShadeModel = gl.Draw.CurrentShadeModel;
+    params.Texture = PS2GL_ActiveTexture ();
+
+    for (int start = 0; start < n; start += chunk)
+    {
+        int count = n - start < chunk ? n - start : chunk;
+        const PS2GL_Vertex *v = &gl.Draw.Vertices[start];
+        int bounds = PS2GL_BoundsClass (v, count);
+
+        if (bounds == PS2GL_BOUNDS_OUTSIDE)
+            continue;
+        if (bounds == PS2GL_BOUNDS_INSIDE
+            && gl.Renderer->DrawTransformed (gl.Renderer, mode, v, count,
+                                             &params))
+            continue;
+
+        PS2GL_TransformVertices (v, xverts, count);
+        PS2GL_DrawXVertices (mode, count);
+    }
+}
+
 /** Draws the pending quads with the texture they were given with (the
  *  rest of the state can't have changed: changes flush them first) */
 void
@@ -1031,66 +1220,15 @@ glEnd (void)
         return;
     }
 
-    PS2GL_TransformVertices (gl.Draw.Vertices, xverts, n);
-
-    switch (gl.Draw.CurrentMode)
+    if ((gl.Draw.CurrentMode == GL_TRIANGLES || gl.Draw.CurrentMode == GL_QUADS)
+        && PS2GL_CanDrawTransformed ())
     {
-    case GL_TRIANGLES:
-        for (int i = 0; i + 2 < n; i += 3)
-            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1], &xverts[i + 2]);
-        break;
-    case GL_TRIANGLE_STRIP:
-        for (int i = 0; i + 2 < n; i++)
-        {
-            /** keep the winding consistent */
-            if (i & 1)
-                PS2GL_DrawTriangle (&xverts[i + 1], &xverts[i],
-                                    &xverts[i + 2]);
-            else
-                PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1],
-                                    &xverts[i + 2]);
-        }
-        break;
-    case GL_TRIANGLE_FAN:
-    case GL_POLYGON:
-        for (int i = 1; i + 1 < n; i++)
-            PS2GL_DrawTriangle (&xverts[0], &xverts[i], &xverts[i + 1]);
-        break;
-    case GL_QUADS:
-        for (int i = 0; i + 3 < n; i += 4)
-        {
-            if (PS2GL_TryDrawSprite (&xverts[i]))
-                continue;
-            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1], &xverts[i + 2]);
-            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 2], &xverts[i + 3]);
-        }
-        break;
-    case GL_QUAD_STRIP:
-        for (int i = 0; i + 3 < n; i += 2)
-        {
-            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 1], &xverts[i + 3]);
-            PS2GL_DrawTriangle (&xverts[i], &xverts[i + 3], &xverts[i + 2]);
-        }
-        break;
-    case GL_LINES:
-        for (int i = 0; i + 1 < n; i += 2)
-            PS2GL_DrawLine (&xverts[i], &xverts[i + 1]);
-        break;
-    case GL_LINE_STRIP:
-/** the ps2sdk-ports GL/gl.h defines GL_LINE_LOOP as GL_LINE_STRIP */
-#if GL_LINE_LOOP != GL_LINE_STRIP
-    case GL_LINE_LOOP:
-#endif
-        for (int i = 0; i + 1 < n; i++)
-            PS2GL_DrawLine (&xverts[i], &xverts[i + 1]);
-        if (GL_LINE_LOOP != GL_LINE_STRIP
-            && gl.Draw.CurrentMode == GL_LINE_LOOP && n > 2)
-            PS2GL_DrawLine (&xverts[n - 1], &xverts[0]);
-        break;
-    default:
-        /** TODO: GL_POINTS */
-        break;
+        PS2GL_DrawTransformedChunks (gl.Draw.CurrentMode, n);
+        return;
     }
+
+    PS2GL_TransformVertices (gl.Draw.Vertices, xverts, n);
+    PS2GL_DrawXVertices (gl.Draw.CurrentMode, n);
 }
 
 /** Reads a component of a client array converting it to float.

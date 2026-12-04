@@ -1,0 +1,167 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+;
+; Copyright (C) 2026 ps2br.
+;
+; VU1 microprogram of ps2gl: GL_TRIANGLES and GL_QUADS whose vertices are all
+; inside the guard band (no clipping) are transformed, projected, converted to
+; GS values and sent to the GS (XGKICK) here instead of on the EE.
+;
+; VU1 data memory: two buffers at 0 and 512 (qwords), the EE fills one while
+; the microprogram runs on the other (see GSKit_DrawTransformed in render.c).
+; Buffer layout:
+;   0-3   MVP matrix columns
+;   4     window scale  (x * 16, y * 16, z, 0): x/y in 1/16 pixels (12.4 fixed
+;   5     window offset (x, y, z, 0)             point), z as the GS Z value
+;   6     color scale (R, G, B, A: 255 or 128)
+;   7     (S scale, T scale, cull factor, 32768)
+;   8     GIF tag of the output (PACKED: ST, RGBAQ, XYZ2)
+;   9     (0.5, 0.5, 0.5, 0.5)
+;   10    x: number of triangles / quads
+;   11-   vertices, 3 qwords each (PS2GL_Vertex as is):
+;           (x, y, z, nx) (ny, nz, s, t) (r, g, b, a)
+;   204-  output: GIF tag + 3 qwords per vertex (ST, RGBAQ, XYZ2)
+;
+; Entry points (MSCAL address): 0 / 2 triangles in buffer 0 / 512,
+; 4 / 6 quads (drawn as 2 triangles: 0 1 2, 0 2 3) in buffer 0 / 512.
+;
+; Face culling: the window space area of each triangle times the cull factor
+; (0 when nothing is culled, about +/-1e20 otherwise) clamped to [0, 32768] is
+; the w of the XYZ2 of its last vertex: 32768 sets ADC, the GS doesn't draw
+; the triangle.
+
+        .vu
+        .align 4
+        .global PS2GL_VU1Draw_CodeStart
+        .global PS2GL_VU1Draw_CodeEnd
+
+; One vertex: in = input offset from VI02, out = output offset from VI03.
+; p: window position (float, w = 0), the ST and RGBAQ are stored here
+        .macro VERT p, t, c, in, out
+        NOP                             lq.xyzw \p, \in+0(VI02)
+        NOP                             lq.xyzw \t, \in+1(VI02)
+        NOP                             lq.xyzw \c, \in+2(VI02)
+        mulax.xyzw ACC, VF01, \p\()x    NOP
+        madday.xyzw ACC, VF02, \p\()y   NOP
+        maddaz.xyzw ACC, VF03, \p\()z   NOP
+        maddw.xyzw \p, VF04, VF00w      NOP
+        miniw.xyzw \c, \c, VF00w        mr32.xyzw \t, \t
+        maxx.xyzw \c, \c, VF00x         mr32.xyzw \t, \t
+        mulaw.xyzw ACC, VF09, VF00w     div Q, VF00w, \p\()w
+        madd.xyzw \c, \c, VF07          NOP
+        mul.xy \t, \t, VF08             NOP
+        ftoi0.xyzw \c, \c               waitq
+        mulq.xy \t, \t, Q               NOP
+        addq.z \t, VF00, Q              NOP
+        mulq.xyz \p, \p, Q              NOP
+        mulaw.xyzw ACC, VF06, VF00w     NOP
+        madd.xyzw \p, \p, VF05          sq.xyzw \c, \out+1(VI03)
+        NOP                             sq.xyzw \t, \out+0(VI03)
+        .endm
+
+; k.z = ADC value (0 or 32768) of the triangle a b c (window positions)
+        .macro CULL a, b, c, k
+        sub.xyz VF23, \b, \a            NOP
+        sub.xyz VF24, \c, \a            NOP
+        opmula.xyz ACC, VF23, VF24      NOP
+        opmsub.xyz VF25, VF24, VF23     NOP
+        mul.z \k, VF25, VF08            NOP
+        maxx.z \k, \k, VF00x            NOP
+        miniw.z \k, \k, VF08w           NOP
+        .endm
+
+PS2GL_VU1Draw_CodeStart:
+        NOP                             b TRIS
+        NOP                             iaddiu VI01, VI00, 0
+        NOP                             b TRIS
+        NOP                             iaddiu VI01, VI00, 512
+        NOP                             b QUADS
+        NOP                             iaddiu VI01, VI00, 0
+        NOP                             b QUADS
+        NOP                             iaddiu VI01, VI00, 512
+
+; common setup, returns to VI15
+SETUP:
+        NOP                             lq.xyzw VF01, 0(VI01)
+        NOP                             lq.xyzw VF02, 1(VI01)
+        NOP                             lq.xyzw VF03, 2(VI01)
+        NOP                             lq.xyzw VF04, 3(VI01)
+        NOP                             lq.xyzw VF05, 4(VI01)
+        NOP                             lq.xyzw VF06, 5(VI01)
+        NOP                             lq.xyzw VF07, 6(VI01)
+        NOP                             lq.xyzw VF08, 7(VI01)
+        NOP                             lq.xyzw VF10, 8(VI01)
+        NOP                             lq.xyzw VF09, 9(VI01)
+        NOP                             ilw.x VI04, 10(VI01)
+        NOP                             iaddiu VI02, VI01, 11
+        NOP                             iaddiu VI05, VI01, 204
+        NOP                             iaddiu VI03, VI01, 205
+        NOP                             sq.xyzw VF10, 0(VI05)
+        NOP                             NOP
+        NOP                             jr VI15
+        NOP                             NOP
+
+TRIS:
+        NOP                             bal VI15, SETUP
+        NOP                             NOP
+TRI_LOOP:
+        VERT VF11, VF12, VF13, 0, 0
+        VERT VF14, VF15, VF16, 3, 3
+        VERT VF17, VF18, VF19, 6, 6
+        CULL VF11, VF14, VF17, VF26
+        addz.w VF17, VF17, VF26z        NOP
+        ftoi0.xyzw VF11, VF11           NOP
+        ftoi0.xyzw VF14, VF14           NOP
+        ftoi0.xyzw VF17, VF17           NOP
+        NOP                             sq.xyzw VF11, 2(VI03)
+        NOP                             sq.xyzw VF14, 5(VI03)
+        NOP                             sq.xyzw VF17, 8(VI03)
+        NOP                             iaddiu VI02, VI02, 9
+        NOP                             iaddiu VI03, VI03, 9
+        NOP                             iaddi VI04, VI04, -1
+        NOP                             NOP
+        NOP                             ibne VI04, VI00, TRI_LOOP
+        NOP                             NOP
+        NOP                             b DONE
+        NOP                             NOP
+
+QUADS:
+        NOP                             bal VI15, SETUP
+        NOP                             NOP
+QUAD_LOOP:
+        ; output: 0 1 2 (slots 0 3 6) and 0 2 3 (slots 9 12 15)
+        VERT VF11, VF12, VF13, 0, 0
+        NOP                             sq.xyzw VF12, 9(VI03)
+        NOP                             sq.xyzw VF13, 10(VI03)
+        VERT VF14, VF15, VF16, 3, 3
+        VERT VF17, VF18, VF19, 6, 6
+        NOP                             sq.xyzw VF18, 12(VI03)
+        NOP                             sq.xyzw VF19, 13(VI03)
+        VERT VF20, VF21, VF22, 9, 15
+        CULL VF11, VF14, VF17, VF26
+        CULL VF11, VF17, VF20, VF28
+        ftoi0.xyzw VF27, VF17           NOP
+        addz.w VF17, VF17, VF26z        NOP
+        addz.w VF20, VF20, VF28z        NOP
+        ftoi0.xyzw VF11, VF11           NOP
+        ftoi0.xyzw VF14, VF14           NOP
+        ftoi0.xyzw VF17, VF17           NOP
+        ftoi0.xyzw VF20, VF20           NOP
+        NOP                             sq.xyzw VF27, 14(VI03)
+        NOP                             sq.xyzw VF11, 2(VI03)
+        NOP                             sq.xyzw VF11, 11(VI03)
+        NOP                             sq.xyzw VF14, 5(VI03)
+        NOP                             sq.xyzw VF17, 8(VI03)
+        NOP                             sq.xyzw VF20, 17(VI03)
+        NOP                             iaddiu VI02, VI02, 12
+        NOP                             iaddiu VI03, VI03, 18
+        NOP                             iaddi VI04, VI04, -1
+        NOP                             NOP
+        NOP                             ibne VI04, VI00, QUAD_LOOP
+        NOP                             NOP
+
+DONE:
+        NOP                             xgkick VI05
+        NOP[E]                          NOP
+        NOP                             NOP
+        .align 4
+PS2GL_VU1Draw_CodeEnd:

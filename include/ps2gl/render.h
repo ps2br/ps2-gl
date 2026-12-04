@@ -37,6 +37,24 @@ typedef struct ps2gl_renderer_platform_t PS2GL_RendererPlatform;
 /** ex: in gsKit it may be GSTEXTURE */
 typedef struct ps2gl_impl_texture_t PS2GL_ImplTexture;
 
+/** Most vertices passed to DrawTransformed at once */
+#define PS2GL_TRANSFORMED_MAX_VERTICES 64
+
+/** How DrawTransformed maps the vertices (same as the EE path) */
+typedef struct ps2gl_transform_params_t
+{
+    /** Projection * ModelView, column major */
+    const float *MVP;
+    /** window = Offset + Scale * clip / w (pixels), depth = 0.5 + 0.5 * z / w */
+    float ScaleX, ScaleY, OffsetX, OffsetY;
+    /** a triangle is culled when its window space signed area (see
+     *  PS2GL_SignedArea) times Cull is negative: +1, -1 or 0 (no culling) */
+    float Cull;
+    GLenum ShadeModel;
+    /** NULL: untextured */
+    PS2GL_ImplTexture *Texture;
+} PS2GL_TransformParams;
+
 typedef enum ps2gl_texture_psm_t
 {
     PS2GL_PSM_24,
@@ -180,6 +198,15 @@ struct ps2gl_renderer_t
     GLboolean (*DrawChannelLut) (PS2GL_Renderer *, PS2GL_ImplTexture *,
                                  const u32 *const luts[3], int sx, int sy,
                                  int width, int height, int dx, int dy);
+
+    /** Optional (the VU1 on the PS2): draws count vertices (at most
+     *  PS2GL_TRANSFORMED_MAX_VERTICES, a multiple of 3 for GL_TRIANGLES or 4
+     *  for GL_QUADS) still in object space: the renderer transforms them.
+     *  Every vertex is inside the guard band, nothing needs clipping.
+     *  Returns GL_FALSE when it didn't draw them */
+    GLboolean (*DrawTransformed) (PS2GL_Renderer *, GLenum mode,
+                                  const PS2GL_Vertex *v, int count,
+                                  const PS2GL_TransformParams *params);
 };
 
 /** Inits a gsKit implementation of PS2GL Renderer */

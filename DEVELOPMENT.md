@@ -32,6 +32,9 @@ PS2GL_Renderer (render.h)     function table: draw line/triangle/sprite, texture
                               render targets, state (blend, depth, alpha test, scissor)
       |
 gsKit renderer (render.c)     GIF packets written into the gsKit drawing queue
+      |                       (+ VU1 batches, src/vu1_draw.vsm)
+gsKit queue -> VIF1 DMA       GIF data through PATH2 (VIF DIRECT), VU1 output
+                              through PATH1 (XGKICK), in queue order
 ```
 
 The renderer table is the only place that talks to the GS. It keeps the host tests
@@ -83,6 +86,31 @@ possible: `tests/host` runs the GL state machine against a mock renderer on the 
   packet of 0 qwords (the caller adds data after it, GSKit_LutRef) never kicks.
   PCSX2 does not time the GS: only a console shows the gain (benchmark scene
   `gs_fill`, build with `-DGSKIT_KICK_BYTES=0x7fffffff` to compare without).
+- **VU1 path** (3D): GL_TRIANGLES and GL_QUADS (not the 2D quads of the
+  sprite path) without lighting and with GL_FILL polygons are transformed on
+  the VU1. glEnd splits them in chunks of 63 / 64 vertices
+  (`PS2GL_TRANSFORMED_MAX_VERTICES`) and checks the bounding box of each chunk
+  on the EE (VU0 min/max + its 8 corners through the MVP): inside the guard band
+  -> `DrawTransformed` of the renderer, outside one plane -> nothing, crossing a
+  plane -> the EE path (which clips). The renderer copies the vertices as they
+  are (3 qwords, `PS2GL_Vertex`) after an 11 qword header (MVP, window
+  scale/offset in 1/16 pixels and GS Z, color scale, ST scale, cull factor, GIF
+  tag) into the gsKit queue as one DMA tag: VIF UNPACK into one of two VU1
+  buffers (0 / 512) + MSCAL. The microprogram (`src/vu1_draw.vsm`, dvp-as)
+  does the MVP product, 1/w, window mapping, ftoi of XYZ2/RGBAQ, clamped and
+  rounded colors, and writes ST + Q: **textures are perspective correct** on
+  this path (STQ, the EE path uses affine UV). Back face culling sets ADC on
+  the last vertex of a triangle: `clamp(area * cull factor, 0, 32768)` is the
+  w of its XYZ2 (no flag register reads). Quads are written as 2 triangles.
+- **gsKit queue through VIF1** (ps2-gs `gsKit_queue_set_vif1`): every DMA tag
+  of the queue carries `NOP, DIRECT qwc` in its upper half (the GIF channel
+  ignores it), so the queue can be sent to VIF1 (TTE on). VU1 batches are DMA
+  tags of their own in the same chain: they reach the GS in the order they
+  were queued. After a batch the next GIF data starts with a VIF FLUSH (the
+  caller sets `tag_flush`), which waits for the XGKICK of the batch. Never put
+  a FLUSH after an IMAGE transfer: its GIF tags have no EOP, PATH2 doesn't end
+  there and FLUSH waits forever. Without ps2-gs (`GSKIT_QUEUE_VIF1` not
+  defined) or dvp-as, the VU1 path is left out.
 - Float to integer conversions go through `int`: the EE FPU only converts to
   signed integers, a cast to `u8`/`u32` (or from `u32`) adds a compare and a
   branch (GSKit_Channel). The last sprite color conversion is cached.
@@ -92,7 +120,7 @@ Numbers from the raylib benchmark on PCSX2 (EE time per frame, all at 60 FPS):
 | Scene | Before batching | Now |
 |---|---|---|
 | 1000 sprites | 7.9 ms | 5.5 ms |
-| 150 cubes | 6.4 ms | 6.1 ms |
+| 150 cubes | 6.4 ms | 6.1 ms (4.4 ms with the VU1 path) |
 | 40 lines of text (1400 glyphs) | 12.0 ms | 8.5 ms |
 
 On a console: 8.06 -> 5.55 ms (sprites), 7.11 -> 6.48 ms (cubes), 12.38 ->
@@ -232,7 +260,8 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 
 - Host tests: `PS2SDK=... sh tests/host/run.sh` builds every `src/*.c` except
   `render.c` against a mock renderer (state machine, textures, palettes,
-  framebuffers, extensions, wrap modes, blend equation, channel tables).
+  framebuffers, extensions, wrap modes, blend equation, channel tables, the
+  chunks and cull factor given to DrawTransformed).
 - CI (`.github/workflows/build.yml`): builds ps2-gs from the same branch (or its
   default), the library and the sample in the ps2dev container, then runs the
   sample on PCSX2 (software renderer) and checks pixel colors of the screenshot
@@ -246,7 +275,11 @@ additive blending (`ps2-raylib/src/platforms/rlgl_effects_playstation2.c`).
 - `BLEND_MULTIPLIED` and `BLEND_ALPHA_PREMULTIPLY`: would need two passes or a
   different formula (e.g. multiply as destination * source alpha with the color
   moved to alpha).
-- VU1 rendering for heavy 3D scenes, decided after the real hardware numbers.
+- VU1 path on a console. Where the EE time of a raylib DrawCube still goes
+  (PCSX2 cycles per cube, 36 vertices): glVertex calls ~2600, bounds check
+  ~1400, queue batch (header + copy) ~1600, state/MVP ~1100, raylib ~1800.
+- VU1: clipping on the VU1 (today chunks crossing the near plane or the guard
+  band go to the EE), lighting, GL_TRIANGLE_STRIP/FAN.
 - gsKit queue in cached memory or the scratchpad: the EE writes every packet to
   uncached memory. After the batching, a console and PCSX2 (which doesn't model
   it) give the same text time and 1.5% more for sprites: not worth it (a cached

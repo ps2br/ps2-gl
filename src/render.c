@@ -59,6 +59,11 @@ struct ps2gl_renderer_platform_t
     u64 SpriteRGBAQ;
     u32 ScreenZMax; /** ZMax of the screen Z buffer */
 
+    /** the gsKit queue goes through VIF1 and DrawTransformed runs on the VU1
+     *  (GSKit_InitVU1). VU1Buffer: VU1 data buffer of the next batch */
+    GLboolean VU1;
+    int VU1Buffer;
+
     /** textures destroyed during the frame, freed after the queue runs */
     PS2GL_ImplTexture *PendingFree;
 
@@ -514,6 +519,17 @@ GSKit_DestroyImplTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
     self->Platform->PendingFree = texture;
 }
 
+/** Waits for the end of the DMA sending the gsKit queue */
+static void
+GSKit_WaitQueueDMA (PS2GL_RendererPlatform *p)
+{
+    if (p->VU1)
+        while (*(volatile u32 *)0x10009000 & 0x100) /** D1_CHCR.STR */
+            ;
+    else
+        dmaKit_wait (DMA_CHANNEL_GIF, 0);
+}
+
 static void
 GSKit_FreePendingTextures (PS2GL_Renderer *self)
 {
@@ -521,8 +537,8 @@ GSKit_FreePendingTextures (PS2GL_Renderer *self)
     if (!texture)
         return;
 
-    /** the GIF DMA of the queue must be done reading the images */
-    dmaKit_wait (DMA_CHANNEL_GIF, 0);
+    /** the DMA of the queue must be done reading the images */
+    GSKit_WaitQueueDMA (self->Platform);
     self->Platform->PendingFree = NULL;
 
     while (texture)
@@ -869,7 +885,12 @@ GSKit_LutRef (GSGLOBAL *gs, const u64 *sprites, int n)
     u64 *tag = gsKit_heap_alloc_dma (gs, 1, 16);
     tag[0] = DMA_TAG (n * 2, 0, DMA_REF, 0,
                       (u32)(uintptr_t)sprites & 0x0FFFFFFF, 0);
+#ifdef GSKIT_QUEUE_VIF1
+    /** VIF1 (GSKit_InitVU1): the sprites go to the GIF through PATH2 */
+    tag[1] = GSKIT_DMA_TAG_DIRECT (n * 2);
+#else
     tag[1] = 0;
+#endif
 }
 
 /** REGLIST packet of n sprites (UV, XYZ2, UV, XYZ2), returns where they go */
@@ -1540,9 +1561,13 @@ GSKit_UseTexture (PS2GL_Renderer *self, PS2GL_ImplTexture *texture)
                                     texture->TH, gs->PrimAlphaEnable, 0, 0, 0,
                                     0, 0, GS_CLUT_STOREMODE_NOLOAD);
     u64 tex1 = GS_SETREG_TEX1 (0, 0, t->Filter, t->Filter, 0, 0, 0);
-    /** REPEAT is 0, REGION_CLAMP (2) keeps U/V inside the image */
-    u64 clamp = GS_SETREG_CLAMP ((texture->Clamp & 1) ? 2 : 0,
-                                 (texture->Clamp & 2) ? 2 : 0, 0,
+    /** REPEAT is 0, REGION_CLAMP (2) keeps U/V inside the image. The GS
+     *  repeats at 2^TW texels: an image of another size is clamped instead
+     *  (the UV of the EE path is clamped anyway, the STQ of the VU1 path
+     *  would show what is after the image) */
+    GLboolean clampU = (texture->Clamp & 1) || (int)t->Width != 1 << texture->TW;
+    GLboolean clampV = (texture->Clamp & 2) || (int)t->Height != 1 << texture->TH;
+    u64 clamp = GS_SETREG_CLAMP (clampU ? 2 : 0, clampV ? 2 : 0, 0,
                                  t->Width - 1, 0, t->Height - 1);
 
     if (tex0 == p->Tex0 && tex1 == p->Tex1 && clamp == p->Clamp)
@@ -1649,6 +1674,150 @@ GSKit_DrawFilledTexturedTriangle (PS2GL_Renderer *self, GLenum shadeModel,
     *d++ = GSKit_XYZ (self, c);
 }
 
+#if defined(GSKIT_QUEUE_VIF1) && defined(PS2GL_VU1)
+
+/**
+ * VU1 path (src/vu1_draw.vsm): the gsKit queue goes through VIF1, so the
+ * VU1 batches are in the same DMA chain as the rest of the drawing and reach
+ * the GS in order. A batch is a single DMA tag: UNPACK of the header + the
+ * vertices into one of the two VU1 buffers, then MSCAL. The EE only copies
+ * the vertices (3 qwords each).
+ */
+extern u32 PS2GL_VU1Draw_CodeStart[], PS2GL_VU1Draw_CodeEnd[];
+
+#define VU1_BUFFER_QWORDS 512
+#define VU1_HEADER_QWORDS 11
+#define VIF_STCYCL(cl, wl) (0x01000000u | (wl) << 8 | (cl))
+#define VIF_UNPACK_V4_32(num, addr) (0x6C000000u | ((num) & 0xFF) << 16 | (addr))
+#define VIF_MSCAL(addr) (0x14000000u | (addr))
+#define VIF_MPG(num, addr) (0x4A000000u | ((num) & 0xFF) << 16 | (addr))
+
+static GLboolean
+GSKit_DrawTransformed (PS2GL_Renderer *self, GLenum mode, const PS2GL_Vertex *v,
+                       int count, const PS2GL_TransformParams *params)
+{
+    PS2GL_RendererPlatform *p = self->Platform;
+    GSGLOBAL *gs = p->Gs;
+    GLboolean quads = mode == GL_QUADS;
+
+    if (!p->VU1 || count <= 0 || count > PS2GL_TRANSFORMED_MAX_VERTICES
+        || (mode != GL_TRIANGLES && !quads))
+        return GL_FALSE;
+
+    PS2GL_ImplTexture *texture = params->Texture;
+    if (texture)
+        GSKit_UseTexture (self, texture);
+
+    int prims = quads ? count / 4 : count / 3;
+    int outVertices = quads ? prims * 6 : prims * 3;
+    int dataq = VU1_HEADER_QWORDS + 3 * count;
+
+    /** like GSKit_Packet: the previous primitive is complete */
+    GSQUEUE *q = gs->CurQueue;
+    if ((u8 *)q->pool_cur - (u8 *)q->pool[q->dbuf] >= GSKIT_KICK_BYTES)
+        GSKit_Kick (gs);
+
+    /** DMA tag + data + MSCAL */
+    u64 *d = gsKit_heap_alloc_dma (gs, dataq + 2, (dataq + 2) * 16);
+    /** the GIF data after the batch waits for its XGKICK (VIF FLUSH) */
+    q->tag_flush = 1;
+    int buffer = p->VU1Buffer;
+    p->VU1Buffer ^= 1;
+
+    d[0] = DMA_TAG (dataq + 1, 0, DMA_CNT, 0, 0, 0);
+    d[1] = VIF_STCYCL (1, 1)
+           | (u64)VIF_UNPACK_V4_32 (dataq, buffer * VU1_BUFFER_QWORDS) << 32;
+
+    float *h = (float *)(d + 2);
+    const float *mvp = params->MVP;
+    for (int i = 0; i < 16; i++)
+        h[i] = mvp[i];
+
+    float zmax = (float)(int)p->ZMax;
+    /** x/y in 1/16 pixels moved by half a pixel (GSKit_XYZ), Z as in
+     *  GSKit_DepthToZ: (1 - depth) * ZMax */
+    h[16] = params->ScaleX * 16.0f;
+    h[17] = params->ScaleY * 16.0f;
+    h[18] = -0.5f * zmax;
+    h[19] = 0.0f;
+    h[20] = params->OffsetX * 16.0f
+            + (float)(gs->OffsetX - GSKIT_PIXEL_CENTER);
+    h[21] = params->OffsetY * 16.0f
+            + (float)(gs->OffsetY - GSKIT_PIXEL_CENTER);
+    h[22] = 0.5f * zmax;
+    h[23] = 0.0f;
+
+    /** GSKit_Color / GSKit_TexColor */
+    float rgb = texture ? 128.0f : 255.0f;
+    h[24] = h[25] = h[26] = rgb;
+    h[27] = 128.0f;
+
+    /** STQ: the GS multiplies S/Q by 2^TW, the image is Width texels */
+    h[28] = texture ? (float)(int)texture->Gs.Width / (float)(1 << texture->TW)
+                    : 0.0f;
+    h[29] = texture
+                ? (float)(int)texture->Gs.Height / (float)(1 << texture->TH)
+                : 0.0f;
+    h[30] = -params->Cull * 1e20f;
+    h[31] = 32768.0f;
+
+    u64 prim = GS_SETREG_PRIM (GS_PRIM_PRIM_TRIANGLE,
+                               params->ShadeModel != GL_FLAT, texture != NULL,
+                               gs->PrimFogEnable, gs->PrimAlphaEnable,
+                               gs->PrimAAEnable, 0, gs->PrimContext, 0);
+    u64 *tag = (u64 *)(h + 32);
+    tag[0] = (u64)outVertices | 1ull << 15 | 1ull << 46 | prim << 47
+             | (u64)GSKIT_GIF_FLG_PACKED << 58 | 3ull << 60;
+    tag[1] = (u64)GS_ST | (u64)GS_RGBAQ << 4 | (u64)GS_XYZ2 << 8;
+
+    h[36] = h[37] = h[38] = h[39] = 0.5f;
+
+    u32 *n = (u32 *)(h + 40);
+    n[0] = prims;
+    n[1] = n[2] = n[3] = 0;
+
+    const u128 *src = (const u128 *)v;
+    u128 *dst = (u128 *)(h + 44);
+    for (int i = 0; i < 3 * count; i++)
+        dst[i] = src[i];
+
+    u32 *call = (u32 *)(dst + 3 * count);
+    call[0] = VIF_MSCAL ((quads ? 4 : 0) + 2 * buffer);
+    call[1] = call[2] = call[3] = 0;
+    return GL_TRUE;
+}
+
+/** Uploads the microprogram and makes the gsKit queue go through VIF1 */
+static void
+GSKit_InitVU1 (PS2GL_Renderer *self)
+{
+    static u64 chain[2 * 4] __attribute__ ((aligned (64)));
+    u32 instructions
+        = (u32)(PS2GL_VU1Draw_CodeEnd - PS2GL_VU1Draw_CodeStart) / 2;
+
+    /** one MPG loads up to 256 instructions */
+    if (instructions > 256)
+        return;
+
+    dmaKit_chan_init (DMA_CHANNEL_VIF1);
+
+    chain[0] = DMA_TAG ((instructions + 1) / 2, 0, DMA_REF, 0,
+                        (u32)PS2GL_VU1Draw_CodeStart, 0);
+    chain[1] = (u64)VIF_MPG (instructions, 0) << 32;
+    chain[2] = DMA_TAG (0, 0, DMA_END, 0, 0, 0);
+    chain[3] = 0;
+    FlushCache (0);
+    dmaKit_send_chain (DMA_CHANNEL_VIF1, chain, 0);
+    while (*(volatile u32 *)0x10009000 & 0x100)
+        ;
+
+    gsKit_queue_set_vif1 (self->Platform->Gs, 1);
+    self->Platform->VU1 = GL_TRUE;
+    self->DrawTransformed = GSKit_DrawTransformed;
+}
+
+#endif
+
 PS2GL_Renderer *
 PS2GL_InitGSKitRenderer (void)
 {
@@ -1666,6 +1835,10 @@ PS2GL_InitGSKitRenderer (void)
     dmaKit_init (D_CTRL_RELE_OFF, D_CTRL_MFD_OFF, D_CTRL_STS_UNSPEC,
                  D_CTRL_STD_OFF, D_CTRL_RCYC_8, 1 << DMA_CHANNEL_GIF);
     dmaKit_chan_init (DMA_CHANNEL_GIF);
+
+#if defined(GSKIT_QUEUE_VIF1) && defined(PS2GL_VU1)
+    GSKit_InitVU1 (self);
+#endif
 
     switch (self->Platform->Gs->PSMZ)
     {
