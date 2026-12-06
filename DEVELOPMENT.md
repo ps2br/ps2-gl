@@ -307,12 +307,53 @@ Two memory corruptions found with that terrain (procedural-map on PCSX2):
   rounding can make a thin polygon cross a plane more than twice. Extra
   vertices are now dropped instead of written past the array.
 
+## Display lists
+
+`glGenLists` / `glNewList` / `glEndList` / `glCallList` / `glDeleteLists` /
+`glIsList` (end of `src/draw.c`). Only the geometry is recorded: every glEnd
+between glNewList and glEndList (glBegin/glEnd, glDrawArrays, glDrawElements)
+keeps its vertices; the other GL calls inside a list run right away and are not
+recorded (a nested glCallList is recorded: its vertices are copied).
+Consecutive draws of the same independent mode (triangles, quads, lines,
+points) are joined.
+
+glEndList prepares the vertices for the VU1. GL_TRIANGLES and GL_QUADS (made
+triangles) whose vertices share the normal and texture coordinates (client
+arrays with positions and colors, raylib's DrawMesh) are kept **compact**:
+x/y/z floats and RGBA8 colors, 16 bytes a vertex instead of 48, in batches of
+96 vertices with a bounding box. glCallList tests each box (`PS2GL_BoxClass`,
+the VU0 corner transform of the bounds check) and gives a batch inside the
+guard band to the renderer's `DrawCompact`: the EE copies no vertex.
+`GSKit_DrawCompact` sends a CNT tag with the header, then two REF tags that
+make the DMA read the list's arrays where they are: VIF1 UNPACKs the positions
+(V3_32) and the colors (V4_8 unsigned) with STCYCL 2,1 so they land
+interleaved in the VU1 buffer, then MSCAL 8/10 runs the compact triangle loop
+(`VERTC` in `vu1_draw.vsm`: itof0 of the colors, the color scale divided by
+255, the shared ST from header qword 11). Batches crossing a plane are
+expanded to `PS2GL_Vertex` and go through the EE path; the other lists are kept
+as `PS2GL_Vertex` and use `DrawTransformed`.
+
+- The arrays are read by DMA after glCallList returns: a list compiled again
+  or deleted puts its block on a garbage list freed after the frame's DMA
+  (`PS2GL_FreeDeletedLists`, called after SwapBuffers).
+- One block per list (batches, then vertex data, 64-byte aligned for
+  SyncDCache), allocated with malloc + 64 and aligned by hand: blocks freed by
+  memalign were never used again for the same size (memalign asks for more), so
+  a game compiling a few lists per frame grew the heap by ~75 KB per frame
+  until it held 4.6 MB of holes.
+- The microprogram passed 256 instructions: `GSKit_InitVU1` sends it with one
+  MPG per 256.
+
+procedural-map terrain (484 meshes of 192 triangles, 8 recompiled
+per frame for the light), PCSX2: draw 38.3 -> 17.5 ms, frame 50 -> 33.4 ms
+(20 -> 30 FPS), 4.7 MB of lists.
+
 ## Testing
 
 - Host tests: `PS2SDK=... sh tests/host/run.sh` builds every `src/*.c` except
   `render.c` against a mock renderer (state machine, textures, palettes,
   framebuffers, extensions, wrap modes, blend equation, channel tables, the
-  chunks and cull factor given to DrawTransformed).
+  chunks and cull factor given to DrawTransformed, display lists).
 - CI (`.github/workflows/build.yml`): builds ps2-gs from the same branch (or its
   default), the library and the sample in the ps2dev container, then runs the
   sample on PCSX2 (software renderer) and checks pixel colors of the screenshot

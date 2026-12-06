@@ -38,6 +38,8 @@ static int rpy; static GLboolean RP(PS2GL_Renderer*r,int x,int y,int w,int h,GLu
 static GLboolean RTP(PS2GL_Renderer*r,PS2GL_ImplTexture*t,GLubyte*o){for(int i=0;i<t->w*t->h*4;i++)o[i]=(GLubyte)(i+7);return GL_TRUE;}
 static int ndt, ndtv, dtmax; static GLenum dtmode; static float dtcull; static GLboolean dtret=GL_TRUE; static PS2GL_TransformParams dtparams;
 static GLboolean DTr(PS2GL_Renderer*r,GLenum m,const PS2GL_Vertex*v,int n,const PS2GL_TransformParams*p){ndt++;ndtv+=n;if(n>dtmax)dtmax=n;dtmode=m;dtcull=p->Cull;dtparams=*p;return dtret;}
+static int ndc, ndcv; static PS2GL_CompactVertices dcv; static GLboolean dcret=GL_TRUE;
+static GLboolean DCo(PS2GL_Renderer*r,const PS2GL_CompactVertices*v,const PS2GL_TransformParams*p){ndc++;ndcv+=v->Count;dcv=*v;return dcret;}
 #define CHECK(c) do{ if(!(c)){printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); fails++;} }while(0)
 int main(){ int fails=0;
  PS2GL_Renderer r={0}; r.GetWidth=W;r.GetHeight=H;r.ClearColor=(void*)nop;r.SwapBuffers=(void*)nop;r.SetScissor=(void*)nop;r.ResetScissor=(void*)nop;r.SetDepthMask=(void*)nop;r.SetDepthFunc=(void*)nop;r.EnableDepthTest=(void*)nop;r.SetBlend=SetBlend;r.SetAlphaTest=SetAlphaTest;r.DrawLine=Line;r.DrawFilledTriangle=Tri;r.DrawFilledTexturedTriangle=TTri;r.CreateImplTexture=CT;r.AllocateImplTextureMem=AM;r.GetImplTextureSize=GS;r.FinishImplTextureCreation=FT;r.SetImplTextureFilter=SF;r.GetImplTextureMem=GM;r.InvalidateImplTexture=IV;r.DestroyImplTexture=DT;r.SetImplTexturePalette=SP;
@@ -422,6 +424,48 @@ int main(){ int fails=0;
    ndt=0; nsprite=0; glBegin(GL_QUADS); glVertex2f(10,20); glVertex2f(10,70); glVertex2f(110,70); glVertex2f(110,20); glEnd(); glFlush();
    CHECK(ndt==0 && nsprite==1);
    r.DrawTransformed=NULL; }
+ /* display lists: geometry kept compact (same normal / texcoords), drawn
+    without copying; the rest kept as PS2GL_Vertex */
+ { r.DrawTransformed=DTr; r.DrawCompact=DCo; glDisable(GL_CULL_FACE); glDisable(GL_TEXTURE_2D);
+   glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glFrustum(-1,1,-0.7,0.7,1,100);
+   glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+   GLuint l=glGenLists(2); CHECK(l!=0 && glIsList(l) && glIsList(l+1) && !glIsList(l+2));
+   float pos[4*3]={0,0,-5, 1,0,-5, 1,1,-5, 0,1,-5}; GLubyte col[4*4]={255,0,0,255, 0,255,0,255, 0,0,255,255, 10,20,30,40};
+   GLushort idx[6]={0,1,2,0,2,3};
+   ndt=0; ndc=0; ntri=0;
+   glNewList(l,GL_COMPILE);
+   glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+   glVertexPointer(3,GL_FLOAT,0,pos); glColorPointer(4,GL_UNSIGNED_BYTE,0,col);
+   for(int k=0;k<40;k++) glDrawElements(GL_TRIANGLES,6,GL_UNSIGNED_SHORT,idx); /* 240 vertices */
+   glDisableClientState(GL_COLOR_ARRAY); glDisableClientState(GL_VERTEX_ARRAY);
+   glEndList(); glFlush();
+   CHECK(ndt==0 && ndc==0 && ntri==0 && glGetError()==GL_NO_ERROR); /* GL_COMPILE: nothing drawn */
+   glCallList(l);
+   CHECK(ndc==3 && ndcv==240 && ndt==0 && ntri==0); /* 96 + 96 + 48 */
+   CHECK(dcv.Count==48 && dcv.Positions[3]==1.f && dcv.Positions[5]==-5.f && dcv.Colors[4]==0 && dcv.Colors[5]==255);
+   CHECK(dcv.Colors[23]==40 && dcv.Colors[15]==255 && ((size_t)dcv.Positions&15)==0 && ((size_t)dcv.Colors&15)==0);
+   /* moved off screen: culled by the batch boxes */
+   ndc=0; glPushMatrix(); glTranslatef(100,0,0); glCallList(l); glPopMatrix(); CHECK(ndc==0 && ntri==0);
+   /* crossing the near plane: expanded and drawn on the EE */
+   ndc=0; glPushMatrix(); glTranslatef(19.5f,0,0); glCallList(l); glPopMatrix(); CHECK(ndc==0 && ntri>0);
+   memcpy(last[0].Color,(float[4]){0},16);
+   /* the renderer refuses: EE path with the same colors */
+   ntri=0; dcret=GL_FALSE; dtret=GL_FALSE; glCallList(l); CHECK(ntri==80 && fabsf(last[0].Color[0]-1.f)<1e-6); dcret=GL_TRUE; dtret=GL_TRUE;
+   /* quads with different texcoords: kept as they are, GL_COMPILE_AND_EXECUTE draws them too */
+   ndt=0; ndtv=0; ndc=0;
+   glNewList(l+1,GL_COMPILE_AND_EXECUTE);
+   glBegin(GL_QUADS); for(int i=0;i<8;i++){ glTexCoord2f(i,0); glVertex3f((i%4==1||i%4==2),(i%4>=2),-5);} glEnd();
+   glEndList(); glFlush();
+   CHECK(ndt==1 && ndtv==8 && dtmode==GL_QUADS);
+   ndt=0; ndtv=0; glCallList(l+1); CHECK(ndt==1 && ndtv==8 && dtmode==GL_QUADS && ndc==0);
+   /* a list called while another is compiled is recorded in it */
+   ndc=0; ndcv=0; glNewList(l+1,GL_COMPILE); glCallList(l); glEndList(); glCallList(l+1); CHECK(ndc==3 && ndcv==240);
+   glNewList(0,GL_COMPILE); CHECK(glGetError()==GL_INVALID_VALUE);
+   glEndList(); CHECK(glGetError()==GL_INVALID_OPERATION);
+   glDeleteLists(l,2); CHECK(!glIsList(l)); ndc=0; glCallList(l); CHECK(ndc==0);
+   PS2GL_FreeDeletedLists();
+   glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW); glPopMatrix();
+   r.DrawTransformed=NULL; r.DrawCompact=NULL; }
  /* stack underflow guarded */
  glPopMatrix(); CHECK(glGetError()==GL_STACK_UNDERFLOW);
  printf(fails?"%d failures\n":"ALL OK\n",fails); return fails;

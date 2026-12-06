@@ -55,6 +55,29 @@ typedef struct ps2gl_transform_params_t
     PS2GL_ImplTexture *Texture;
 } PS2GL_TransformParams;
 
+/** Most vertices of a PS2GL_CompactVertices batch (a multiple of 3) */
+#define PS2GL_COMPACT_MAX_VERTICES 96
+
+/**
+ * GL_TRIANGLES of a display list (glNewList) whose vertices all share the
+ * normal and the texture coordinates: only the positions and the colors.
+ * The arrays are read by the renderer while it draws (DMA): they must stay
+ * as they are until the end of the frame (the next SwapBuffers).
+ */
+typedef struct ps2gl_compact_vertices_t
+{
+    /** x, y, z of every vertex, 16 byte aligned, zeros after the last one
+     *  up to a multiple of 16 bytes */
+    const float *Positions;
+    /** RGBA8 of every vertex, 16 byte aligned, zeros up to a multiple of
+     *  16 bytes */
+    const unsigned char *Colors;
+    /** a multiple of 3, at most PS2GL_COMPACT_MAX_VERTICES */
+    int Count;
+    /** the texture coordinates of every vertex */
+    float S, T;
+} PS2GL_CompactVertices;
+
 typedef enum ps2gl_texture_psm_t
 {
     PS2GL_PSM_24,
@@ -207,6 +230,10 @@ struct ps2gl_renderer_t
     GLboolean (*DrawTransformed) (PS2GL_Renderer *, GLenum mode,
                                   const PS2GL_Vertex *v, int count,
                                   const PS2GL_TransformParams *params);
+    /** Optional, like DrawTransformed: draws GL_TRIANGLES given as
+     *  PS2GL_CompactVertices, without copying them */
+    GLboolean (*DrawCompact) (PS2GL_Renderer *, const PS2GL_CompactVertices *v,
+                              const PS2GL_TransformParams *params);
 };
 
 /** Inits a gsKit implementation of PS2GL Renderer */

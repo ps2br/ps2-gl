@@ -39,6 +39,7 @@ PS2GL_SwapBuffers (PS2GL_Renderer *r)
 {
     PS2GL_FLUSH_QUADS ();
     PS2GL_RendererSwapBuffers (r);
+    PS2GL_FreeDeletedLists ();
 }
 
 void
@@ -133,6 +134,8 @@ PS2GL_Shutdown (void)
         if (gl.Tex.Textures[id].Used)
             glDeleteTextures (1, &id);
     }
+
+    PS2GL_FreeDeletedLists ();
 
     if (gl.Renderer && gl.Renderer->DeInit)
         gl.Renderer->DeInit (gl.Renderer);

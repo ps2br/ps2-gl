@@ -21,8 +21,12 @@
 
 #include <GL/gl.h>
 #include <debug.h>
+#if defined(_EE)
+#include <kernel.h>
+#endif
 #include <linmath.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ps2gl/context.h"
@@ -30,14 +34,18 @@
 #include "ps2gl/texture.h"
 #include "ps2gl/types.h"
 
+/** between glNewList and glEndList */
+static GLboolean listCompiling;
+
 PS2GL_HOT void
 glBegin (GLenum mode)
 {
     if (gl.Draw.PendingQuads)
     {
         /** more quads with the same texture: appended to the pending ones
-         *  (any other state change already flushed them) */
-        if (mode == GL_QUADS && gl.Caps.Texture2D == gl.Draw.PendingTexture2D
+         *  (any other state change already flushed them). Not while a
+         *  display list is compiled: glEnd records the vertices given */
+        if (mode == GL_QUADS && !listCompiling && gl.Caps.Texture2D == gl.Draw.PendingTexture2D
             && gl.Tex.BoundTexture == gl.Draw.PendingBoundTexture
             && gl.Draw.VertexCount <= PS2GL_DRAW_MAX_VERTICES - 64)
             return;
@@ -1081,28 +1089,19 @@ PS2GL_CullFactor (void)
 #define PS2GL_BOUNDS_OUTSIDE 1
 #define PS2GL_BOUNDS_CROSSES 2
 
-/** Where the bounding box of n vertices is, in clip space */
+/** Where the box [lo, hi] (x, y, z, 16 byte aligned) is, in clip space */
 static int
-PS2GL_BoundsClass (const PS2GL_Vertex *v, int n)
+PS2GL_BoxClass (const float *lo, const float *hi)
 {
     /** the 8 corners of the box in clip space */
     float corner[8][4] __attribute__ ((aligned (16)));
 
 #if defined(_EE)
-    /** VU0 macro mode: one load, one min and one max per vertex */
-    __asm__ volatile ("lqc2    $vf20, 0(%0)\n"
-                      "vmove.xyz $vf21, $vf20\n"
-                      :
-                      : "r"(v));
-    for (int i = 1; i < n; i++)
-        __asm__ volatile ("lqc2    $vf22, 0(%0)\n"
-                          "vmini.xyz $vf20, $vf20, $vf22\n"
-                          "vmax.xyz $vf21, $vf21, $vf22\n"
-                          :
-                          : "r"(&v[i]));
     /** corner = MVP column 0 * x + column 1 * y + (column 2 * z + column 3)
      *  with x, y, z the min (vf20) or max (vf21): 6 products, 12 sums */
-    __asm__ volatile ("lqc2    $vf15, 0x00(%1)\n"
+    __asm__ volatile ("lqc2    $vf20, 0(%2)\n"
+                      "lqc2    $vf21, 0(%3)\n"
+                      "lqc2    $vf15, 0x00(%1)\n"
                       "lqc2    $vf16, 0x10(%1)\n"
                       "lqc2    $vf17, 0x20(%1)\n"
                       "lqc2    $vf18, 0x30(%1)\n"
@@ -1135,20 +1134,9 @@ PS2GL_BoundsClass (const PS2GL_Vertex *v, int n)
                       "vadd.xyzw    $vf19, $vf31, $vf27\n"
                       "sqc2    $vf19, 0x70(%0)\n"
                       :
-                      : "r"(corner), "r"(mvpCache.MVP)
+                      : "r"(corner), "r"(mvpCache.MVP), "r"(lo), "r"(hi)
                       : "memory");
 #else
-    float lo[3], hi[3];
-    for (int k = 0; k < 3; k++)
-        lo[k] = hi[k] = v[0].Coords[k];
-    for (int i = 1; i < n; i++)
-        for (int k = 0; k < 3; k++)
-        {
-            float c = v[i].Coords[k];
-            lo[k] = c < lo[k] ? c : lo[k];
-            hi[k] = c > hi[k] ? c : hi[k];
-        }
-
     const float (*m)[4] = (const float (*)[4])mvpCache.MVP;
     for (int c = 0; c < 8; c++)
     {
@@ -1173,6 +1161,66 @@ PS2GL_BoundsClass (const PS2GL_Vertex *v, int n)
     return all ? PS2GL_BOUNDS_OUTSIDE : PS2GL_BOUNDS_CROSSES;
 }
 
+/** The bounding box of n vertices, into lo and hi (16 byte aligned) */
+static void
+PS2GL_VertexBounds (const PS2GL_Vertex *v, int n, float *lo, float *hi)
+{
+#if defined(_EE)
+    /** VU0 macro mode: one load, one min and one max per vertex */
+    __asm__ volatile ("lqc2    $vf20, 0(%0)\n"
+                      "vmove.xyz $vf21, $vf20\n"
+                      :
+                      : "r"(v)
+                      : "memory");
+    for (int i = 1; i < n; i++)
+        __asm__ volatile ("lqc2    $vf22, 0(%0)\n"
+                          "vmini.xyz $vf20, $vf20, $vf22\n"
+                          "vmax.xyz $vf21, $vf21, $vf22\n"
+                          :
+                          : "r"(&v[i])
+                          : "memory");
+    __asm__ volatile ("sqc2    $vf20, 0(%0)\n"
+                      "sqc2    $vf21, 0(%1)\n"
+                      :
+                      : "r"(lo), "r"(hi)
+                      : "memory");
+#else
+    for (int k = 0; k < 3; k++)
+        lo[k] = hi[k] = v[0].Coords[k];
+    for (int i = 1; i < n; i++)
+        for (int k = 0; k < 3; k++)
+        {
+            float c = v[i].Coords[k];
+            lo[k] = c < lo[k] ? c : lo[k];
+            hi[k] = c > hi[k] ? c : hi[k];
+        }
+#endif
+}
+
+/** Where the bounding box of n vertices is, in clip space */
+static int
+PS2GL_BoundsClass (const PS2GL_Vertex *v, int n)
+{
+    float lo[4] __attribute__ ((aligned (16)));
+    float hi[4] __attribute__ ((aligned (16)));
+    PS2GL_VertexBounds (v, n, lo, hi);
+    return PS2GL_BoxClass (lo, hi);
+}
+
+/** The parameters of DrawTransformed for the current state */
+static void
+PS2GL_TransformParamsInit (PS2GL_TransformParams *params)
+{
+    params->MVP = (const float *)mvpCache.MVP;
+    params->ScaleX = wmap.ScaleX;
+    params->ScaleY = wmap.ScaleY;
+    params->OffsetX = wmap.OffsetX;
+    params->OffsetY = wmap.OffsetY;
+    params->Cull = PS2GL_CullFactor ();
+    params->ShadeModel = gl.Draw.CurrentShadeModel;
+    params->Texture = PS2GL_ActiveTexture ();
+}
+
 static void
 PS2GL_DrawTransformedChunks (GLenum mode, int n)
 {
@@ -1181,14 +1229,7 @@ PS2GL_DrawTransformedChunks (GLenum mode, int n)
     n -= n % per;
 
     PS2GL_TransformParams params;
-    params.MVP = (const float *)mvpCache.MVP;
-    params.ScaleX = wmap.ScaleX;
-    params.ScaleY = wmap.ScaleY;
-    params.OffsetX = wmap.OffsetX;
-    params.OffsetY = wmap.OffsetY;
-    params.Cull = PS2GL_CullFactor ();
-    params.ShadeModel = gl.Draw.CurrentShadeModel;
-    params.Texture = PS2GL_ActiveTexture ();
+    PS2GL_TransformParamsInit (&params);
 
     for (int start = 0; start < n; start += chunk)
     {
@@ -1228,17 +1269,13 @@ PS2GL_FlushQuads (void)
     gl.Tex.BoundTexture = bound;
 }
 
-PS2GL_HOT void
-glEnd (void)
-{
-    if (gl.Draw.CurrentMode == GL_QUADS)
-    {
-        /** an incomplete quad is dropped, the next ones stay aligned */
-        gl.Draw.VertexCount &= ~3;
-        if (gl.Draw.PendingQuads)
-            return;
-    }
+static void PS2GL_ListRecord (GLenum mode, const PS2GL_Vertex *v, int n);
+static GLboolean PS2GL_ListCompileOnly (void);
 
+/** glEnd without the display list recording */
+PS2GL_HOT static void
+PS2GL_End (void)
+{
     int n = gl.Draw.VertexCount;
     gl.Draw.VertexCount = 0;
 
@@ -1269,6 +1306,30 @@ glEnd (void)
 
     PS2GL_TransformVertices (gl.Draw.Vertices, xverts, n);
     PS2GL_DrawXVertices (gl.Draw.CurrentMode, n);
+}
+
+PS2GL_HOT void
+glEnd (void)
+{
+    if (gl.Draw.CurrentMode == GL_QUADS)
+    {
+        /** an incomplete quad is dropped, the next ones stay aligned */
+        gl.Draw.VertexCount &= ~3;
+        if (gl.Draw.PendingQuads)
+            return;
+    }
+
+    if (__builtin_expect (listCompiling, 0))
+    {
+        PS2GL_ListRecord (gl.Draw.CurrentMode, gl.Draw.Vertices,
+                          gl.Draw.VertexCount);
+        if (PS2GL_ListCompileOnly ())
+        {
+            gl.Draw.VertexCount = 0;
+            return;
+        }
+    }
+    PS2GL_End ();
 }
 
 /** Reads a component of a client array converting it to float.
@@ -1555,4 +1616,551 @@ glDrawElements (GLenum mode, GLsizei count, GLenum type, const GLvoid *indices)
         PS2GL_LoadArrayElement (idx);
     }
     glEnd ();
+}
+
+/**
+ * Display lists (glNewList / glCallList). Only the geometry is recorded:
+ * every glEnd (glBegin / glEnd pairs, glDrawArrays, glDrawElements) between
+ * glNewList and glEndList keeps its vertices, with the color, normal and
+ * texture coordinates they were given with. The other GL calls made while a
+ * list is compiled are executed right away and not recorded. glCallList
+ * draws the vertices with the state and the matrices of the moment.
+ *
+ * glEndList prepares the vertices for the VU1: GL_TRIANGLES and GL_QUADS
+ * (as triangles) whose vertices share the normal and the texture
+ * coordinates are kept compact (positions and RGBA8 colors, 16 bytes a
+ * vertex, PS2GL_CompactVertices) in batches of PS2GL_COMPACT_MAX_VERTICES,
+ * each with its bounding box: glCallList draws a batch inside the guard band
+ * without copying it (the DMA reads it where it is). The others are kept as
+ * PS2GL_Vertex in batches of PS2GL_TRANSFORMED_MAX_VERTICES.
+ */
+
+typedef struct ps2gl_list_batch_t
+{
+    /** bounding box (x, y, z) */
+    float Lo[4] __attribute__ ((aligned (16)));
+    float Hi[4] __attribute__ ((aligned (16)));
+    GLenum Mode;
+    int Count;
+    /** GL_TRUE: the vertices are in C (GL_TRIANGLES), V is NULL */
+    GLboolean Compact;
+    PS2GL_CompactVertices C;
+    float Normal[3];
+    const PS2GL_Vertex *V;
+} __attribute__ ((aligned (16))) PS2GL_ListBatch;
+
+typedef struct ps2gl_list_t
+{
+    /** one allocation: the batches, then their vertex data (a single block
+     *  of the same size for lists of the same size keeps the heap from
+     *  fragmenting as lists are compiled again) */
+    PS2GL_ListBatch *Batches;
+    int BatchCount;
+} PS2GL_List;
+
+static PS2GL_List **lists;
+static GLuint listCapacity;
+static GLuint listNext = 1;
+/** blocks freed after the end of the frame (the DMA may still read them),
+ *  linked through their first word (the second one: what malloc gave) */
+static void *listGarbage;
+
+/** What glNewList / glEndList record */
+static struct
+{
+    GLuint Name;
+    GLenum Mode;
+    PS2GL_Vertex *V;
+    int Count, Capacity;
+    struct
+    {
+        GLenum Mode;
+        int First, Count;
+    } *Draws;
+    int DrawCount, DrawCapacity;
+} rec;
+
+static GLboolean
+PS2GL_ListCompileOnly (void)
+{
+    return rec.Mode == GL_COMPILE;
+}
+
+static PS2GL_List *
+PS2GL_GetList (GLuint name)
+{
+    return name && name < listCapacity ? lists[name] : NULL;
+}
+
+/** The list of a name, created when needed */
+static PS2GL_List *
+PS2GL_MakeList (GLuint name)
+{
+    if (name >= listCapacity)
+    {
+        GLuint capacity = listCapacity ? listCapacity : 64;
+        while (capacity <= name)
+            capacity *= 2;
+        PS2GL_List **grown = realloc (lists, capacity * sizeof *lists);
+        if (!grown)
+            return NULL;
+        memset (grown + listCapacity, 0,
+                (capacity - listCapacity) * sizeof *lists);
+        lists = grown;
+        listCapacity = capacity;
+    }
+    if (!lists[name])
+        lists[name] = calloc (1, sizeof (PS2GL_List));
+    return lists[name];
+}
+
+/** Empties a list, its storage is freed after the frame */
+static void
+PS2GL_ClearList (PS2GL_List *list)
+{
+    if (list->Batches)
+    {
+        void **block = (void **)list->Batches;
+        block[1] = block[-1];
+        block[0] = listGarbage;
+        listGarbage = block;
+    }
+    list->Batches = NULL;
+    list->BatchCount = 0;
+}
+
+void
+PS2GL_FreeDeletedLists (void)
+{
+    while (listGarbage)
+    {
+        void **block = listGarbage;
+        listGarbage = block[0];
+        free (block[1]);
+    }
+}
+
+static void
+PS2GL_ListRecord (GLenum mode, const PS2GL_Vertex *v, int n)
+{
+    /** independent primitives: the incomplete one isn't drawn, and the
+     *  draws of the same mode in a row are joined into one */
+    int per = mode == GL_TRIANGLES ? 3
+              : mode == GL_QUADS   ? 4
+              : mode == GL_LINES   ? 2
+              : mode == GL_POINTS  ? 1
+                                   : 0;
+    if (per)
+        n -= n % per;
+    if (n <= 0)
+        return;
+    if (rec.Count + n > rec.Capacity)
+    {
+        int capacity = rec.Capacity ? rec.Capacity : 1024;
+        while (capacity < rec.Count + n)
+            capacity *= 2;
+        PS2GL_Vertex *grown = realloc (rec.V, capacity * sizeof *grown);
+        if (!grown)
+        {
+            gl.CurrentError = GL_OUT_OF_MEMORY;
+            return;
+        }
+        rec.V = grown;
+        rec.Capacity = capacity;
+    }
+    if (rec.DrawCount == rec.DrawCapacity)
+    {
+        int capacity = rec.DrawCapacity ? rec.DrawCapacity * 2 : 16;
+        void *grown = realloc (rec.Draws, capacity * sizeof *rec.Draws);
+        if (!grown)
+        {
+            gl.CurrentError = GL_OUT_OF_MEMORY;
+            return;
+        }
+        rec.Draws = grown;
+        rec.DrawCapacity = capacity;
+    }
+    memcpy (&rec.V[rec.Count], v, n * sizeof *v);
+    if (per && rec.DrawCount && rec.Draws[rec.DrawCount - 1].Mode == mode)
+    {
+        rec.Draws[rec.DrawCount - 1].Count += n;
+        rec.Count += n;
+        return;
+    }
+    rec.Draws[rec.DrawCount].Mode = mode;
+    rec.Draws[rec.DrawCount].First = rec.Count;
+    rec.Draws[rec.DrawCount].Count = n;
+    rec.DrawCount++;
+    rec.Count += n;
+}
+
+/** Vertex i of the triangles of n vertices of mode (GL_QUADS: 0 1 2, 0 2 3) */
+static inline const PS2GL_Vertex *
+PS2GL_TriangleVertex (const PS2GL_Vertex *v, GLenum mode, int i)
+{
+    static const unsigned char quad[6] = { 0, 1, 2, 0, 2, 3 };
+    if (mode == GL_QUADS)
+        return &v[i / 6 * 4 + quad[i % 6]];
+    return &v[i];
+}
+
+/** Whether the n vertices share the normal and the texture coordinates */
+static GLboolean
+PS2GL_SameNormalTexCoords (const PS2GL_Vertex *v, int n)
+{
+    for (int i = 1; i < n; i++)
+        if (memcmp (v[i].Normal, v[0].Normal, sizeof v->Normal)
+            || memcmp (v[i].TexCoords, v[0].TexCoords, sizeof v->TexCoords))
+            return GL_FALSE;
+    return GL_TRUE;
+}
+
+static inline unsigned char
+PS2GL_ColorByte (float c)
+{
+    c = c < 0.f ? 0.f : c > 1.f ? 1.f : c;
+    return (unsigned char)(c * 255.f + 0.5f);
+}
+
+#define PS2GL_ALIGN16(n) (((n) + 15) & ~15)
+
+/**
+ * The batches of the recorded vertices. With batches NULL only counts them
+ * and the bytes of storage they need
+ */
+static void
+PS2GL_BuildBatches (PS2GL_ListBatch *batches, unsigned char *storage,
+                    int *batchCount, size_t *bytes)
+{
+    int b = 0;
+    size_t used = 0;
+
+    for (int d = 0; d < rec.DrawCount; d++)
+    {
+        GLenum mode = rec.Draws[d].Mode;
+        const PS2GL_Vertex *v = &rec.V[rec.Draws[d].First];
+        int n = rec.Draws[d].Count;
+        GLboolean polygons = mode == GL_TRIANGLES || mode == GL_QUADS;
+
+        if (polygons)
+            n -= n % (mode == GL_QUADS ? 4 : 3);
+        if (n <= 0)
+            continue;
+
+        if (polygons && PS2GL_SameNormalTexCoords (v, n))
+        {
+            int triangles = mode == GL_QUADS ? n / 4 * 6 : n;
+            for (int start = 0; start < triangles;
+                 start += PS2GL_COMPACT_MAX_VERTICES, b++)
+            {
+                int count = triangles - start < PS2GL_COMPACT_MAX_VERTICES
+                                ? triangles - start
+                                : PS2GL_COMPACT_MAX_VERTICES;
+                size_t posBytes = PS2GL_ALIGN16 (count * 12);
+                size_t colBytes = PS2GL_ALIGN16 (count * 4);
+                if (batches)
+                {
+                    PS2GL_ListBatch *batch = &batches[b];
+                    float *pos = (float *)(storage + used);
+                    unsigned char *col = storage + used + posBytes;
+                    memset (pos, 0, posBytes + colBytes);
+                    for (int i = 0; i < count; i++)
+                    {
+                        const PS2GL_Vertex *t
+                            = PS2GL_TriangleVertex (v, mode, start + i);
+                        for (int k = 0; k < 3; k++)
+                        {
+                            float c = t->Coords[k];
+                            pos[i * 3 + k] = c;
+                            if (!i || c < batch->Lo[k])
+                                batch->Lo[k] = c;
+                            if (!i || c > batch->Hi[k])
+                                batch->Hi[k] = c;
+                        }
+                        for (int k = 0; k < 4; k++)
+                            col[i * 4 + k] = PS2GL_ColorByte (t->Color[k]);
+                    }
+                    batch->Mode = GL_TRIANGLES;
+                    batch->Count = count;
+                    batch->Compact = GL_TRUE;
+                    batch->C.Positions = pos;
+                    batch->C.Colors = col;
+                    batch->C.Count = count;
+                    batch->C.S = v->TexCoords[0];
+                    batch->C.T = v->TexCoords[1];
+                    memcpy (batch->Normal, v->Normal, sizeof batch->Normal);
+                    batch->V = NULL;
+                }
+                used += posBytes + colBytes;
+            }
+            continue;
+        }
+
+        /** as they are: polygons in batches for DrawTransformed, the other
+         *  modes in one batch */
+        int chunk = n;
+        if (polygons)
+        {
+            int per = mode == GL_QUADS ? 4 : 3;
+            chunk = PS2GL_TRANSFORMED_MAX_VERTICES / per * per;
+        }
+        for (int start = 0; start < n; start += chunk, b++)
+        {
+            int count = n - start < chunk ? n - start : chunk;
+            if (batches)
+            {
+                PS2GL_ListBatch *batch = &batches[b];
+                PS2GL_Vertex *copy = (PS2GL_Vertex *)(storage + used);
+                memcpy (copy, v + start, count * sizeof *copy);
+                PS2GL_VertexBounds (copy, count, batch->Lo, batch->Hi);
+                batch->Mode = mode;
+                batch->Count = count;
+                batch->Compact = GL_FALSE;
+                batch->V = copy;
+            }
+            used += count * sizeof (PS2GL_Vertex);
+        }
+    }
+
+    *batchCount = b;
+    *bytes = used;
+}
+
+/** The vertices of a compact batch as PS2GL_Vertex, into out */
+static void
+PS2GL_ExpandBatch (const PS2GL_ListBatch *batch, PS2GL_Vertex *out)
+{
+    const GLfloat *unit = PS2GL_ByteToUnit ();
+    for (int i = 0; i < batch->Count; i++)
+    {
+        PS2GL_Vertex *v = &out[i];
+        memcpy (v->Coords, &batch->C.Positions[i * 3], sizeof v->Coords);
+        memcpy (v->Normal, batch->Normal, sizeof v->Normal);
+        v->TexCoords[0] = batch->C.S;
+        v->TexCoords[1] = batch->C.T;
+        for (int k = 0; k < 4; k++)
+            v->Color[k] = unit[batch->C.Colors[i * 4 + k]];
+    }
+}
+
+GLuint
+glGenLists (GLsizei range)
+{
+    PS2GL_FLUSH_QUADS ();
+    if (range < 0)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return 0;
+    }
+    if (range == 0)
+        return 0;
+
+    GLuint first = listNext;
+    for (GLsizei i = 0; i < range; i++)
+        if (!PS2GL_MakeList (first + i))
+        {
+            gl.CurrentError = GL_OUT_OF_MEMORY;
+            return 0;
+        }
+    listNext += range;
+    return first;
+}
+
+GLboolean
+glIsList (GLuint list)
+{
+    return PS2GL_GetList (list) != NULL;
+}
+
+void
+glDeleteLists (GLuint list, GLsizei range)
+{
+    PS2GL_FLUSH_QUADS ();
+    if (range < 0)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+    for (GLsizei i = 0; i < range; i++)
+    {
+        PS2GL_List *l = PS2GL_GetList (list + i);
+        if (!l)
+            continue;
+        PS2GL_ClearList (l);
+        free (l);
+        lists[list + i] = NULL;
+    }
+}
+
+void
+glNewList (GLuint list, GLenum mode)
+{
+    PS2GL_FLUSH_QUADS ();
+    if (list == 0)
+    {
+        gl.CurrentError = GL_INVALID_VALUE;
+        return;
+    }
+    if (mode != GL_COMPILE && mode != GL_COMPILE_AND_EXECUTE)
+    {
+        gl.CurrentError = GL_INVALID_ENUM;
+        return;
+    }
+    if (listCompiling)
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+    rec.Name = list;
+    rec.Mode = mode;
+    rec.Count = 0;
+    rec.DrawCount = 0;
+    listCompiling = GL_TRUE;
+}
+
+void
+glEndList (void)
+{
+    PS2GL_FLUSH_QUADS ();
+    if (!listCompiling)
+    {
+        gl.CurrentError = GL_INVALID_OPERATION;
+        return;
+    }
+    listCompiling = GL_FALSE;
+
+    PS2GL_List *list = PS2GL_MakeList (rec.Name);
+    if (!list)
+    {
+        gl.CurrentError = GL_OUT_OF_MEMORY;
+        return;
+    }
+    PS2GL_ClearList (list);
+
+    int count;
+    size_t bytes;
+    PS2GL_BuildBatches (NULL, NULL, &count, &bytes);
+    if (count == 0)
+        return;
+
+    /** 64 bytes: the storage is written back from the cache by lines */
+    size_t head = (count * sizeof (PS2GL_ListBatch) + 63) & ~(size_t)63;
+    bytes = (bytes + 63) & ~(size_t)63;
+    /** not memalign: a block freed by it isn't used again for the same
+     *  size (it asks for more), the heap would grow as lists are compiled
+     *  again. 64 more bytes: the aligned start and what malloc gave */
+    unsigned char *raw = malloc (head + bytes + 64);
+    if (!raw)
+    {
+        gl.CurrentError = GL_OUT_OF_MEMORY;
+        return;
+    }
+    unsigned char *block
+        = (unsigned char *)(((size_t)raw + sizeof (void *) + 63) & ~(size_t)63);
+    ((void **)block)[-1] = raw;
+    PS2GL_ListBatch *batches = (PS2GL_ListBatch *)block;
+    unsigned char *storage = block + head;
+    PS2GL_BuildBatches (batches, storage, &count, &bytes);
+#if defined(_EE)
+    /** the DMA reads the storage from memory */
+    SyncDCache (storage, storage + bytes - 1);
+#endif
+    list->Batches = batches;
+    list->BatchCount = count;
+
+    /** the recording buffer of a big list isn't kept */
+    if (rec.Capacity > 8192)
+    {
+        free (rec.V);
+        rec.V = NULL;
+        rec.Capacity = 0;
+    }
+}
+
+/** Draws n vertices of mode through glEnd's path (without recording) */
+static void
+PS2GL_DrawListVertices (GLenum mode, const PS2GL_Vertex *v, int n)
+{
+    for (int start = 0; start < n; start += PS2GL_DRAW_MAX_VERTICES)
+    {
+        int count = n - start < PS2GL_DRAW_MAX_VERTICES
+                        ? n - start
+                        : PS2GL_DRAW_MAX_VERTICES;
+        if (v + start != gl.Draw.Vertices)
+            memcpy (gl.Draw.Vertices, v + start, count * sizeof *v);
+        gl.Draw.CurrentMode = mode;
+        gl.Draw.VertexCount = count;
+        PS2GL_End ();
+        /** the next vertices are copied over these */
+        PS2GL_FLUSH_QUADS ();
+    }
+}
+
+void
+glCallList (GLuint name)
+{
+    PS2GL_FLUSH_QUADS ();
+    PS2GL_List *list = PS2GL_GetList (name);
+    if (!list || !list->BatchCount)
+        return;
+
+    /** called while a list is compiled: its vertices are recorded */
+    if (listCompiling)
+    {
+        for (int i = 0; i < list->BatchCount; i++)
+        {
+            const PS2GL_ListBatch *batch = &list->Batches[i];
+            const PS2GL_Vertex *v = batch->V;
+            if (batch->Compact)
+            {
+                PS2GL_ExpandBatch (batch, gl.Draw.Vertices);
+                v = gl.Draw.Vertices;
+            }
+            PS2GL_ListRecord (batch->Mode, v, batch->Count);
+        }
+        if (PS2GL_ListCompileOnly ())
+            return;
+    }
+
+    PS2GL_ApplyRenderState ();
+    PS2GL_UpdateMVP ();
+    PS2GL_UpdateWindowMap ();
+
+    GLboolean transformed = PS2GL_CanDrawTransformed ();
+    PS2GL_TransformParams params;
+    if (transformed)
+        PS2GL_TransformParamsInit (&params);
+
+    for (int i = 0; i < list->BatchCount; i++)
+    {
+        const PS2GL_ListBatch *batch = &list->Batches[i];
+        GLenum mode = batch->Mode;
+        int n = batch->Count;
+
+        if (transformed && (mode == GL_TRIANGLES || mode == GL_QUADS))
+        {
+            int bounds = PS2GL_BoxClass (batch->Lo, batch->Hi);
+            if (bounds == PS2GL_BOUNDS_OUTSIDE)
+                continue;
+            if (bounds == PS2GL_BOUNDS_INSIDE)
+            {
+                if (batch->Compact && gl.Renderer->DrawCompact
+                    && gl.Renderer->DrawCompact (gl.Renderer, &batch->C,
+                                                 &params))
+                    continue;
+                if (!batch->Compact
+                    && gl.Renderer->DrawTransformed (gl.Renderer, mode,
+                                                     batch->V, n, &params))
+                    continue;
+            }
+        }
+
+        const PS2GL_Vertex *v = batch->V;
+        if (batch->Compact)
+        {
+            PS2GL_ExpandBatch (batch, gl.Draw.Vertices);
+            v = gl.Draw.Vertices;
+        }
+        PS2GL_DrawListVertices (mode, v, n);
+    }
 }

@@ -91,6 +91,10 @@ typedef struct ps2_draw_context_t
  *  to the renderer again on the next draw */
 void PS2GL_InvalidateDrawCaches (void);
 
+/** Frees the storage of the display lists deleted or compiled again (the
+ *  DMA of the frame could still read it): after the end of the frame */
+void PS2GL_FreeDeletedLists (void);
+
 /** Draws the pending GL_QUADS (see PendingQuads) */
 void PS2GL_FlushQuads (void);
 

@@ -21,8 +21,14 @@
 ;           (x, y, z, nx) (ny, nz, s, t) (r, g, b, a)
 ;   204-  output: GIF tag + 3 qwords per vertex (ST, RGBAQ, XYZ2)
 ;
+; Compact triangles (display lists, GSKit_DrawCompact): the same header with
+; the color scale divided by 255, then
+;   11    (S * S scale, T * T scale, 0, 0) of every vertex
+;   12-   vertices, 2 qwords each: (x, y, z, -) (r, g, b, a as integers 0-255)
+;
 ; Entry points (MSCAL address): 0 / 2 triangles in buffer 0 / 512,
-; 4 / 6 quads (drawn as 2 triangles: 0 1 2, 0 2 3) in buffer 0 / 512.
+; 4 / 6 quads (drawn as 2 triangles: 0 1 2, 0 2 3) in buffer 0 / 512,
+; 8 / 10 compact triangles in buffer 0 / 512.
 ;
 ; Face culling: the window space area of each triangle times the cull factor
 ; (0 when nothing is culled, about +/-1e20 otherwise) clamped to [0, 32768] is
@@ -58,6 +64,27 @@
         NOP                             sq.xyzw \t, \out+0(VI03)
         .endm
 
+; A compact vertex: the colors are integers, the ST is the same for every
+; vertex (VF29)
+        .macro VERTC p, c, in, out
+        NOP                             lq.xyzw \p, \in+0(VI02)
+        NOP                             lq.xyzw \c, \in+1(VI02)
+        mulax.xyzw ACC, VF01, \p\()x    NOP
+        madday.xyzw ACC, VF02, \p\()y   NOP
+        maddaz.xyzw ACC, VF03, \p\()z   NOP
+        maddw.xyzw \p, VF04, VF00w      NOP
+        itof0.xyzw \c, \c               NOP
+        mulaw.xyzw ACC, VF09, VF00w     div Q, VF00w, \p\()w
+        madd.xyzw \c, \c, VF07          NOP
+        ftoi0.xyzw \c, \c               waitq
+        mulq.xy VF30, VF29, Q           NOP
+        addq.z VF30, VF00, Q            NOP
+        mulq.xyz \p, \p, Q              NOP
+        mulaw.xyzw ACC, VF06, VF00w     NOP
+        madd.xyzw \p, \p, VF05          sq.xyzw \c, \out+1(VI03)
+        NOP                             sq.xyzw VF30, \out+0(VI03)
+        .endm
+
 ; k.z = ADC value (0 or 32768) of the triangle a b c (window positions)
         .macro CULL a, b, c, k
         sub.xyz VF23, \b, \a            NOP
@@ -77,6 +104,10 @@ PS2GL_VU1Draw_CodeStart:
         NOP                             b QUADS
         NOP                             iaddiu VI01, VI00, 0
         NOP                             b QUADS
+        NOP                             iaddiu VI01, VI00, 512
+        NOP                             b TRISC
+        NOP                             iaddiu VI01, VI00, 0
+        NOP                             b TRISC
         NOP                             iaddiu VI01, VI00, 512
 
 ; common setup, returns to VI15
@@ -157,6 +188,30 @@ QUAD_LOOP:
         NOP                             iaddi VI04, VI04, -1
         NOP                             NOP
         NOP                             ibne VI04, VI00, QUAD_LOOP
+        NOP                             NOP
+
+TRISC:
+        NOP                             bal VI15, SETUP
+        NOP                             NOP
+        NOP                             lq.xyzw VF29, 11(VI01)
+        NOP                             iaddiu VI02, VI01, 12
+TRIC_LOOP:
+        VERTC VF11, VF13, 0, 0
+        VERTC VF14, VF16, 2, 3
+        VERTC VF17, VF19, 4, 6
+        CULL VF11, VF14, VF17, VF26
+        addz.w VF17, VF17, VF26z        NOP
+        ftoi0.xyzw VF11, VF11           NOP
+        ftoi0.xyzw VF14, VF14           NOP
+        ftoi0.xyzw VF17, VF17           NOP
+        NOP                             sq.xyzw VF11, 2(VI03)
+        NOP                             sq.xyzw VF14, 5(VI03)
+        NOP                             sq.xyzw VF17, 8(VI03)
+        NOP                             iaddiu VI02, VI02, 6
+        NOP                             iaddiu VI03, VI03, 9
+        NOP                             iaddi VI04, VI04, -1
+        NOP                             NOP
+        NOP                             ibne VI04, VI00, TRIC_LOOP
         NOP                             NOP
 
 DONE:
