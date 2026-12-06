@@ -287,6 +287,25 @@ state/MVP ~1100, raylib ~1800. What was done about it (150 cubes: 4.4 -> 2.7 ms)
   compile to ld/sd pairs.
 - The VU0 macro code uses vf15-vf31; the quad path reloads vf1-vf12 when it
   flushes.
+- **Client arrays** (`PS2GL_FastArrays`): glDrawArrays / glDrawElements of
+  triangles or quads with float x/y/z positions and, optionally, RGBA byte
+  colors, float s/t and float normals, tightly packed (raylib's DrawMesh),
+  write the vertices straight into the buffer: a copy of the current vertex,
+  the position, the colors through a byte to float table. The generic path
+  called glColor4f / glVertex3f per element with a type switch per component.
+  A terrain of 90 meshes of 160 triangles (indexed, 43k vertices): 85 -> 41 ms.
+
+Two memory corruptions found with that terrain (procedural-map on PCSX2):
+
+- **gsKit queue never sent** (fixed in ps2-gs, `gsKit_queue_exec_real`): it
+  returned early when `tag_size` was 0, and `gsKit_heap_alloc_dma` (every VU1
+  batch) leaves it at 0. A frame of VU1 batches only was never sent, so the
+  queue grew past its 1 MB pool and wrote vertices over the heap. The test is
+  now "nothing added since the buffer started".
+- **Clipping**: `PS2GL_ClipPolygon` writes into arrays of
+  `PS2GL_CLIP_MAX_VERTICES` (3 + 1 per plane, true for a convex polygon), but
+  rounding can make a thin polygon cross a plane more than twice. Extra
+  vertices are now dropped instead of written past the array.
 
 ## Testing
 

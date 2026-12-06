@@ -411,9 +411,12 @@ PS2GL_ClipPolygon (PS2GL_XVertex *poly, int n, unsigned planes)
             float da = PS2GL_PlaneDistance (a->Clip, p);
             float db = PS2GL_PlaneDistance (b->Clip, p);
 
-            if (da >= 0.f)
+            /** a convex polygon gains at most one vertex per plane, but
+             *  rounding can make a thin one cross a plane more than twice:
+             *  never past the array (the extra vertices are dropped) */
+            if (da >= 0.f && m < PS2GL_CLIP_MAX_VERTICES)
                 tmp[m++] = *a;
-            if ((da >= 0.f) != (db >= 0.f))
+            if ((da >= 0.f) != (db >= 0.f) && m < PS2GL_CLIP_MAX_VERTICES)
                 PS2GL_LerpVertex (&tmp[m++], a, b, da / (da - db));
         }
 
@@ -1392,6 +1395,95 @@ PS2GL_LoadArrayElement (int idx)
     PS2GL_LoadVertexArr (idx);
 }
 
+/**
+ * The common case of the client arrays (raylib's DrawMesh): float x, y, z
+ * positions, optionally RGBA bytes, float s, t and float normals, tightly
+ * packed, drawn as triangles or quads. The vertices are written straight into
+ * the vertex buffer instead of through glColor4f / glVertex3f per element.
+ * Returns GL_FALSE when the arrays are of another kind (the generic path).
+ */
+static GLboolean
+PS2GL_FastArrays (GLenum mode)
+{
+    const PS2GL_Array *va = &gl.Draw.CurrentVertexArray;
+    const PS2GL_Array *ca = &gl.Draw.CurrentColorArray;
+    const PS2GL_Array *ta = &gl.Tex.CurrentTexCoordsArray;
+    const PS2GL_Array_NoSize *na = &gl.Draw.CurrentNormalArray;
+
+    if (mode != GL_TRIANGLES && mode != GL_QUADS)
+        return GL_FALSE;
+    if (va->Type != GL_FLOAT || va->Size != 3 || (va->Stride && va->Stride != 12))
+        return GL_FALSE;
+    if (ca->Enabled && ca->Pointer
+        && (ca->Type != GL_UNSIGNED_BYTE || ca->Size != 4 || (ca->Stride && ca->Stride != 4)))
+        return GL_FALSE;
+    if (ta->Enabled && ta->Pointer
+        && (ta->Type != GL_FLOAT || ta->Size != 2 || (ta->Stride && ta->Stride != 8)))
+        return GL_FALSE;
+    if (na->Enabled && na->Pointer && (na->Type != GL_FLOAT || (na->Stride && na->Stride != 12)))
+        return GL_FALSE;
+
+    return GL_TRUE;
+}
+
+/** i / 255 for the color bytes (a division is slow on the EE) */
+static const GLfloat *
+PS2GL_ByteToUnit (void)
+{
+    static GLfloat table[256];
+    static GLboolean ready;
+    if (!ready)
+    {
+        for (int i = 0; i < 256; i++)
+            table[i] = i / 255.f;
+        ready = GL_TRUE;
+    }
+    return table;
+}
+
+/** Vertex idx of the arrays PS2GL_FastArrays accepted, into the buffer */
+static inline void
+PS2GL_FastElement (GLuint idx, const GLfloat *unit)
+{
+    if (__builtin_expect (gl.Draw.VertexCount >= PS2GL_DRAW_MAX_VERTICES, 0))
+    {
+        /** a whole number of primitives: 4092 is a multiple of 3 and 4 */
+        GLenum mode = gl.Draw.CurrentMode;
+        glEnd ();
+        glBegin (mode);
+    }
+
+    PS2GL_Vertex *v = &gl.Draw.Vertices[gl.Draw.VertexCount++];
+    const GLfloat *p = (const GLfloat *)gl.Draw.CurrentVertexArray.Pointer + idx * 3;
+
+    *v = gl.Draw.Current;
+    v->Coords[0] = p[0];
+    v->Coords[1] = p[1];
+    v->Coords[2] = p[2];
+
+    if (gl.Draw.CurrentColorArray.Enabled && gl.Draw.CurrentColorArray.Pointer)
+    {
+        const GLubyte *c = (const GLubyte *)gl.Draw.CurrentColorArray.Pointer + idx * 4;
+        v->Color[0] = unit[c[0]];
+        v->Color[1] = unit[c[1]];
+        v->Color[2] = unit[c[2]];
+        v->Color[3] = unit[c[3]];
+    }
+    if (gl.Tex.CurrentTexCoordsArray.Enabled && gl.Tex.CurrentTexCoordsArray.Pointer)
+    {
+        const GLfloat *t = (const GLfloat *)gl.Tex.CurrentTexCoordsArray.Pointer + idx * 2;
+        v->TexCoords[0] = t[0];
+        v->TexCoords[1] = t[1];
+    }
+    if (gl.Draw.CurrentNormalArray.Enabled && gl.Draw.CurrentNormalArray.Pointer)
+    {
+        const GLfloat *n = (const GLfloat *)gl.Draw.CurrentNormalArray.Pointer + idx * 3;
+        v->Normal[0] = n[0];
+        v->Normal[1] = n[1];
+        v->Normal[2] = n[2];
+    }
+}
+
 void
 glDrawArrays (GLenum mode, GLint first, GLsizei count)
 {
@@ -1404,8 +1496,15 @@ glDrawArrays (GLenum mode, GLint first, GLsizei count)
     }
 
     glBegin (mode);
-    for (GLsizei i = 0; i < count; i++)
-        PS2GL_LoadArrayElement (first + i);
+    if (PS2GL_FastArrays (mode))
+    {
+        const GLfloat *unit = PS2GL_ByteToUnit ();
+        for (GLsizei i = 0; i < count; i++)
+            PS2GL_FastElement ((GLuint)(first + i), unit);
+    }
+    else
+        for (GLsizei i = 0; i < count; i++)
+            PS2GL_LoadArrayElement (first + i);
     glEnd ();
 }
 
@@ -1428,6 +1527,21 @@ glDrawElements (GLenum mode, GLsizei count, GLenum type, const GLvoid *indices)
     }
 
     glBegin (mode);
+    if (PS2GL_FastArrays (mode))
+    {
+        const GLfloat *unit = PS2GL_ByteToUnit ();
+        if (type == GL_UNSIGNED_SHORT)
+            for (GLsizei i = 0; i < count; i++)
+                PS2GL_FastElement (((const GLushort *)indices)[i], unit);
+        else if (type == GL_UNSIGNED_INT)
+            for (GLsizei i = 0; i < count; i++)
+                PS2GL_FastElement (((const GLuint *)indices)[i], unit);
+        else
+            for (GLsizei i = 0; i < count; i++)
+                PS2GL_FastElement (((const GLubyte *)indices)[i], unit);
+        glEnd ();
+        return;
+    }
     for (GLsizei i = 0; i < count; i++)
     {
         GLuint idx;
