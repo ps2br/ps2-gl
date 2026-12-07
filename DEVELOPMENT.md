@@ -348,6 +348,19 @@ procedural-map terrain (484 meshes of 192 triangles, 8 recompiled
 per frame for the light), PCSX2: draw 38.3 -> 17.5 ms, frame 50 -> 33.4 ms
 (20 -> 30 FPS), 4.7 MB of lists.
 
+**Recording compact** (`PS2GL_ListRecordCompact`): glDrawArrays /
+glDrawElements of GL_TRIANGLES inside a GL_COMPILE list, from float x/y/z
+positions and optionally RGBA8 colors (without a color array the current
+color), with no normal or texture coordinate array, record the vertices
+straight in the compact form (`rec.P`, `rec.C`): no `PS2GL_Vertex` (48 bytes,
+colors as floats) per vertex, no float to byte at glEndList, a recording buffer
+of 16 bytes a vertex. The draw keeps the current normal and ST (the batch's);
+a draw sharing them with the one before is joined to it. The rest (other
+arrays, GL_COMPILE_AND_EXECUTE, glBegin/glEnd) is recorded through glEnd as
+before, in order with them. Recording cost ~8 -> ~2 µs a vertex: procedural-map's
+terrain relight (8 lists a frame) and vegetation tiles (up to ~9000 vertices
+a list), PCSX2: draw 25 -> 18 ms.
+
 ## Testing
 
 - Host tests: `PS2SDK=... sh tests/host/run.sh` builds every `src/*.c` except

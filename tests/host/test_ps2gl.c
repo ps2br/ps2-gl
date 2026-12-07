@@ -460,6 +460,21 @@ int main(){ int fails=0;
    ndt=0; ndtv=0; glCallList(l+1); CHECK(ndt==1 && ndtv==8 && dtmode==GL_QUADS && ndc==0);
    /* a list called while another is compiled is recorded in it */
    ndc=0; ndcv=0; glNewList(l+1,GL_COMPILE); glCallList(l); glEndList(); glCallList(l+1); CHECK(ndc==3 && ndcv==240);
+   /* arrays recorded compact: without a color array the current color; a normal change starts another batch;
+      a texture coordinate array goes through glEnd (recorded as PS2GL_Vertex), in order with the others */
+   glEnableClientState(GL_VERTEX_ARRAY); glVertexPointer(3,GL_FLOAT,0,pos);
+   ndc=0; ndcv=0; glNewList(l+1,GL_COMPILE); glColor4ub(9,8,7,6); glDrawArrays(GL_TRIANGLES,0,3); glEndList();
+   glCallList(l+1); CHECK(ndc==1 && ndcv==3 && dcv.Count==3 && dcv.Colors[0]==9 && dcv.Colors[3]==6 && dcv.Positions[3]==1.f);
+   ndc=0; ndcv=0; glNewList(l+1,GL_COMPILE); glNormal3f(0,1,0); glDrawArrays(GL_TRIANGLES,0,3); glDrawElements(GL_TRIANGLES,6,GL_UNSIGNED_SHORT,idx);
+   glNormal3f(1,0,0); glDrawArrays(GL_TRIANGLES,1,3); glEndList();
+   glCallList(l+1); CHECK(ndc==2 && ndcv==12 && dcv.Count==3 && dcv.Positions[0]==1.f);
+   float tc[8]={0}; glTexCoord2f(0,0);
+   ndc=0; ndcv=0; glNewList(l+1,GL_COMPILE); glDrawArrays(GL_TRIANGLES,0,3);
+   glBegin(GL_TRIANGLES); glVertex3f(0,0,-5); glVertex3f(1,0,-5); glVertex3f(0,1,-5); glEnd();
+   glEnableClientState(GL_TEXTURE_COORD_ARRAY); glTexCoordPointer(2,GL_FLOAT,0,tc); glDrawArrays(GL_TRIANGLES,0,3);
+   glDisableClientState(GL_TEXTURE_COORD_ARRAY); glEndList();
+   glCallList(l+1); CHECK(ndc==2 && ndcv==9 && dcv.Count==6);
+   glDisableClientState(GL_VERTEX_ARRAY); glColor4ub(255,255,255,255); glNormal3f(0,0,1);
    glNewList(0,GL_COMPILE); CHECK(glGetError()==GL_INVALID_VALUE);
    glEndList(); CHECK(glGetError()==GL_INVALID_OPERATION);
    glDeleteLists(l,2); CHECK(!glIsList(l)); ndc=0; glCallList(l); CHECK(ndc==0);

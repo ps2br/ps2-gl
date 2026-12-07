@@ -1270,6 +1270,9 @@ PS2GL_FlushQuads (void)
 }
 
 static void PS2GL_ListRecord (GLenum mode, const PS2GL_Vertex *v, int n);
+static GLboolean PS2GL_ListRecordCompact (GLenum mode, GLint first,
+                                          const GLvoid *indices, GLenum type,
+                                          GLsizei count);
 static GLboolean PS2GL_ListCompileOnly (void);
 
 /** glEnd without the display list recording */
@@ -1556,6 +1559,9 @@ glDrawArrays (GLenum mode, GLint first, GLsizei count)
         return;
     }
 
+    if (PS2GL_ListRecordCompact (mode, first, NULL, GL_UNSIGNED_INT, count))
+        return;
+
     glBegin (mode);
     if (PS2GL_FastArrays (mode))
     {
@@ -1586,6 +1592,9 @@ glDrawElements (GLenum mode, GLsizei count, GLenum type, const GLvoid *indices)
         gl.CurrentError = GL_INVALID_ENUM;
         return;
     }
+
+    if (PS2GL_ListRecordCompact (mode, 0, indices, type, count))
+        return;
 
     glBegin (mode);
     if (PS2GL_FastArrays (mode))
@@ -1672,10 +1681,20 @@ static struct
     GLenum Mode;
     PS2GL_Vertex *V;
     int Count, Capacity;
+    /** the vertices recorded compact (PS2GL_ListRecordCompact): positions
+     *  and RGBA8 colors */
+    GLfloat *P;
+    GLubyte *C;
+    int CompactCount, CompactCapacity;
     struct
     {
         GLenum Mode;
         int First, Count;
+        /** GL_TRUE: First and Count are in P and C, the vertices share
+         *  Normal, S and T */
+        GLboolean Compact;
+        GLfloat Normal[3];
+        GLfloat S, T;
     } *Draws;
     int DrawCount, DrawCapacity;
 } rec;
@@ -1740,6 +1759,31 @@ PS2GL_FreeDeletedLists (void)
     }
 }
 
+static inline unsigned char
+PS2GL_ColorByte (float c)
+{
+    c = c < 0.f ? 0.f : c > 1.f ? 1.f : c;
+    return (unsigned char)(c * 255.f + 0.5f);
+}
+
+/** Room for one more draw in rec.Draws */
+static GLboolean
+PS2GL_ListDrawSlot (void)
+{
+    if (rec.DrawCount < rec.DrawCapacity)
+        return GL_TRUE;
+    int capacity = rec.DrawCapacity ? rec.DrawCapacity * 2 : 16;
+    void *grown = realloc (rec.Draws, capacity * sizeof *rec.Draws);
+    if (!grown)
+    {
+        gl.CurrentError = GL_OUT_OF_MEMORY;
+        return GL_FALSE;
+    }
+    rec.Draws = grown;
+    rec.DrawCapacity = capacity;
+    return GL_TRUE;
+}
+
 static void
 PS2GL_ListRecord (GLenum mode, const PS2GL_Vertex *v, int n)
 {
@@ -1768,20 +1812,11 @@ PS2GL_ListRecord (GLenum mode, const PS2GL_Vertex *v, int n)
         rec.V = grown;
         rec.Capacity = capacity;
     }
-    if (rec.DrawCount == rec.DrawCapacity)
-    {
-        int capacity = rec.DrawCapacity ? rec.DrawCapacity * 2 : 16;
-        void *grown = realloc (rec.Draws, capacity * sizeof *rec.Draws);
-        if (!grown)
-        {
-            gl.CurrentError = GL_OUT_OF_MEMORY;
-            return;
-        }
-        rec.Draws = grown;
-        rec.DrawCapacity = capacity;
-    }
+    if (!PS2GL_ListDrawSlot ())
+        return;
     memcpy (&rec.V[rec.Count], v, n * sizeof *v);
-    if (per && rec.DrawCount && rec.Draws[rec.DrawCount - 1].Mode == mode)
+    if (per && rec.DrawCount && rec.Draws[rec.DrawCount - 1].Mode == mode
+        && !rec.Draws[rec.DrawCount - 1].Compact)
     {
         rec.Draws[rec.DrawCount - 1].Count += n;
         rec.Count += n;
@@ -1790,8 +1825,112 @@ PS2GL_ListRecord (GLenum mode, const PS2GL_Vertex *v, int n)
     rec.Draws[rec.DrawCount].Mode = mode;
     rec.Draws[rec.DrawCount].First = rec.Count;
     rec.Draws[rec.DrawCount].Count = n;
+    rec.Draws[rec.DrawCount].Compact = GL_FALSE;
     rec.DrawCount++;
     rec.Count += n;
+}
+
+/**
+ * glDrawArrays / glDrawElements of triangles while a list is compiled
+ * (GL_COMPILE), from float x, y, z positions and optionally RGBA bytes, with
+ * no normal or texture coordinate arrays: the vertices are recorded straight
+ * in the compact form (positions and RGBA8, what glEndList keeps), not as
+ * PS2GL_Vertex (~5 times the bytes, the colors as floats). Returns GL_FALSE
+ * when the arrays are of another kind (recorded through glEnd).
+ */
+static GLboolean
+PS2GL_ListRecordCompact (GLenum mode, GLint first, const GLvoid *indices,
+                         GLenum type, GLsizei count)
+{
+    const PS2GL_Array *va = &gl.Draw.CurrentVertexArray;
+    const PS2GL_Array *ca = &gl.Draw.CurrentColorArray;
+    GLboolean colors = ca->Enabled && ca->Pointer;
+
+    if (!listCompiling || !PS2GL_ListCompileOnly () || mode != GL_TRIANGLES)
+        return GL_FALSE;
+    if (va->Type != GL_FLOAT || va->Size != 3 || (va->Stride && va->Stride != 12))
+        return GL_FALSE;
+    if (colors
+        && (ca->Type != GL_UNSIGNED_BYTE || ca->Size != 4 || (ca->Stride && ca->Stride != 4)))
+        return GL_FALSE;
+    if ((gl.Tex.CurrentTexCoordsArray.Enabled && gl.Tex.CurrentTexCoordsArray.Pointer)
+        || (gl.Draw.CurrentNormalArray.Enabled && gl.Draw.CurrentNormalArray.Pointer))
+        return GL_FALSE;
+
+    int n = count - count % 3;
+    if (n <= 0)
+        return GL_TRUE;
+
+    if (rec.CompactCount + n > rec.CompactCapacity)
+    {
+        int capacity = rec.CompactCapacity ? rec.CompactCapacity : 1024;
+        while (capacity < rec.CompactCount + n)
+            capacity *= 2;
+        GLfloat *p = realloc (rec.P, capacity * 3 * sizeof *p);
+        if (p)
+            rec.P = p;
+        GLubyte *c = p ? realloc (rec.C, capacity * 4) : NULL;
+        if (!c)
+        {
+            gl.CurrentError = GL_OUT_OF_MEMORY;
+            return GL_TRUE;
+        }
+        rec.C = c;
+        rec.CompactCapacity = capacity;
+    }
+    if (!PS2GL_ListDrawSlot ())
+        return GL_TRUE;
+
+    const GLfloat *positions = (const GLfloat *)va->Pointer;
+    const GLubyte *rgba = (const GLubyte *)ca->Pointer;
+    GLfloat *p = &rec.P[rec.CompactCount * 3];
+    GLubyte *c = &rec.C[rec.CompactCount * 4];
+    GLubyte current[4];
+    for (int k = 0; k < 4; k++)
+        current[k] = PS2GL_ColorByte (gl.Draw.Current.Color[k]);
+
+    for (int i = 0; i < n; i++, p += 3, c += 4)
+    {
+        GLuint idx = !indices                    ? (GLuint)(first + i)
+                     : type == GL_UNSIGNED_SHORT ? ((const GLushort *)indices)[i]
+                     : type == GL_UNSIGNED_INT   ? ((const GLuint *)indices)[i]
+                                                 : ((const GLubyte *)indices)[i];
+        const GLfloat *src = positions + idx * 3;
+        const GLubyte *color = colors ? rgba + idx * 4 : current;
+        p[0] = src[0];
+        p[1] = src[1];
+        p[2] = src[2];
+        c[0] = color[0];
+        c[1] = color[1];
+        c[2] = color[2];
+        c[3] = color[3];
+    }
+
+    /** joined to the draw before when it shares the normal and the texture
+     *  coordinates */
+    const GLfloat *normal = gl.Draw.Current.Normal;
+    const GLfloat *st = gl.Draw.Current.TexCoords;
+    if (rec.DrawCount)
+    {
+        __typeof__ (rec.Draws[0]) *last = &rec.Draws[rec.DrawCount - 1];
+        if (last->Compact && !memcmp (last->Normal, normal, sizeof last->Normal)
+            && last->S == st[0] && last->T == st[1])
+        {
+            last->Count += n;
+            rec.CompactCount += n;
+            return GL_TRUE;
+        }
+    }
+    __typeof__ (rec.Draws[0]) *draw = &rec.Draws[rec.DrawCount++];
+    draw->Mode = GL_TRIANGLES;
+    draw->First = rec.CompactCount;
+    draw->Count = n;
+    draw->Compact = GL_TRUE;
+    memcpy (draw->Normal, normal, sizeof draw->Normal);
+    draw->S = st[0];
+    draw->T = st[1];
+    rec.CompactCount += n;
+    return GL_TRUE;
 }
 
 /** Vertex i of the triangles of n vertices of mode (GL_QUADS: 0 1 2, 0 2 3) */
@@ -1815,13 +1954,6 @@ PS2GL_SameNormalTexCoords (const PS2GL_Vertex *v, int n)
     return GL_TRUE;
 }
 
-static inline unsigned char
-PS2GL_ColorByte (float c)
-{
-    c = c < 0.f ? 0.f : c > 1.f ? 1.f : c;
-    return (unsigned char)(c * 255.f + 0.5f);
-}
-
 #define PS2GL_ALIGN16(n) (((n) + 15) & ~15)
 
 /**
@@ -1838,8 +1970,60 @@ PS2GL_BuildBatches (PS2GL_ListBatch *batches, unsigned char *storage,
     for (int d = 0; d < rec.DrawCount; d++)
     {
         GLenum mode = rec.Draws[d].Mode;
-        const PS2GL_Vertex *v = &rec.V[rec.Draws[d].First];
         int n = rec.Draws[d].Count;
+
+        /** recorded compact: copied as they are */
+        if (rec.Draws[d].Compact)
+        {
+            const GLfloat *p = &rec.P[rec.Draws[d].First * 3];
+            const GLubyte *c = &rec.C[rec.Draws[d].First * 4];
+            for (int start = 0; start < n;
+                 start += PS2GL_COMPACT_MAX_VERTICES, b++)
+            {
+                int count = n - start < PS2GL_COMPACT_MAX_VERTICES
+                                ? n - start
+                                : PS2GL_COMPACT_MAX_VERTICES;
+                size_t posBytes = PS2GL_ALIGN16 (count * 12);
+                size_t colBytes = PS2GL_ALIGN16 (count * 4);
+                if (batches)
+                {
+                    PS2GL_ListBatch *batch = &batches[b];
+                    float *pos = (float *)(storage + used);
+                    unsigned char *col = storage + used + posBytes;
+                    const GLfloat *src = p + start * 3;
+                    memset (pos + count * 3, 0, posBytes - count * 12);
+                    memset (col + count * 4, 0, colBytes - count * 4);
+                    memcpy (pos, src, count * 12);
+                    memcpy (col, c + start * 4, count * 4);
+                    for (int k = 0; k < 3; k++)
+                        batch->Lo[k] = batch->Hi[k] = src[k];
+                    for (int i = 1; i < count; i++)
+                        for (int k = 0; k < 3; k++)
+                        {
+                            float v = src[i * 3 + k];
+                            if (v < batch->Lo[k])
+                                batch->Lo[k] = v;
+                            if (v > batch->Hi[k])
+                                batch->Hi[k] = v;
+                        }
+                    batch->Mode = GL_TRIANGLES;
+                    batch->Count = count;
+                    batch->Compact = GL_TRUE;
+                    batch->C.Positions = pos;
+                    batch->C.Colors = col;
+                    batch->C.Count = count;
+                    batch->C.S = rec.Draws[d].S;
+                    batch->C.T = rec.Draws[d].T;
+                    memcpy (batch->Normal, rec.Draws[d].Normal,
+                            sizeof batch->Normal);
+                    batch->V = NULL;
+                }
+                used += posBytes + colBytes;
+            }
+            continue;
+        }
+
+        const PS2GL_Vertex *v = &rec.V[rec.Draws[d].First];
         GLboolean polygons = mode == GL_TRIANGLES || mode == GL_QUADS;
 
         if (polygons)
@@ -2014,6 +2198,7 @@ glNewList (GLuint list, GLenum mode)
     rec.Name = list;
     rec.Mode = mode;
     rec.Count = 0;
+    rec.CompactCount = 0;
     rec.DrawCount = 0;
     listCompiling = GL_TRUE;
 }
@@ -2074,6 +2259,14 @@ glEndList (void)
         free (rec.V);
         rec.V = NULL;
         rec.Capacity = 0;
+    }
+    if (rec.CompactCapacity > 32768)
+    {
+        free (rec.P);
+        free (rec.C);
+        rec.P = NULL;
+        rec.C = NULL;
+        rec.CompactCapacity = 0;
     }
 }
 
